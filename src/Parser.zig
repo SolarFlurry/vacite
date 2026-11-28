@@ -459,12 +459,12 @@ fn parseIfExpr(p: *Parser) Error!?Node.Index {
     const if_tok = p.eatToken(.keyword_if) orelse return null;
     const cond_expr = try p.expectExpr();
 
-    const then_or_lbrace = p.tokenTag(p.tok_i);
+    const colon_or_lbrace = p.tokenTag(p.tok_i);
 
-    const then_expr: Node.Index = if (then_or_lbrace == .l_brace)
+    const then_expr: Node.Index = if (colon_or_lbrace == .l_brace)
         try p.parseBlock() orelse unreachable
     else then: {
-        _ = try p.expectToken(.keyword_then);
+        _ = try p.expectToken(.colon);
         break :then try p.expectExpr();
     };
 
@@ -476,7 +476,12 @@ fn parseIfExpr(p: *Parser) Error!?Node.Index {
         });
     };
 
-    const else_expr = try p.expectExpr();
+    const else_expr = if (p.tokenTag(p.tok_i) == .l_brace)
+        try p.parseBlock() orelse unreachable
+    else blk: {
+        _ = try p.expectToken(.colon);
+        break :blk try p.expectExpr();
+    };
 
     return try p.addNode(.{
         .main_token = if_tok,

@@ -24,10 +24,14 @@ pub const Token = struct {
         keyword_return,
         keyword_continue,
         keyword_break,
+        keyword_yield,
+        keyword_case,
         keyword_if,
-        keyword_then,
         keyword_else,
         keyword_while,
+        keyword_and,
+        keyword_or,
+        keyword_do,
         l_brace,
         r_brace,
         l_paren,
@@ -35,6 +39,7 @@ pub const Token = struct {
         l_brack,
         r_brack,
         semicolon,
+        colon,
         equal,
         equal_equal,
         plus,
@@ -61,9 +66,13 @@ pub const Token = struct {
                 .keyword_continue => "the keyword 'continue'",
                 .keyword_break => "the keyword 'break'",
                 .keyword_if => "the keyword 'if'",
-                .keyword_then => "the keyword 'then'",
                 .keyword_else => "the keyword 'else'",
                 .keyword_while => "the keyword 'while'",
+                .keyword_and => "the keyword 'and'",
+                .keyword_or => "the keyword 'or'",
+                .keyword_do => "the keyword 'do'",
+                .keyword_case => "the keyword 'case'",
+                .keyword_yield => "the keyword 'yield'",
                 .l_brace => "'{",
                 .r_brace => "'}'",
                 .l_paren => "'('",
@@ -71,6 +80,7 @@ pub const Token = struct {
                 .l_brack => "'['",
                 .r_brack => "']'",
                 .semicolon => "';'",
+                .colon => "':'",
                 .equal => "'='",
                 .equal_equal => "'=='",
                 .plus => "'+'",
@@ -82,7 +92,7 @@ pub const Token = struct {
                 .slash => "'/'",
                 .slash_equal => "'/='",
                 .comma => "','",
-                else => "(unknown)",
+                .invalid => "(unknown)",
             };
         }
     };
@@ -94,10 +104,14 @@ pub const Token = struct {
         .{ "return", .keyword_return },
         .{ "continue", .keyword_continue },
         .{ "break", .keyword_break },
+        .{ "yield", .keyword_yield },
+        .{ "case", .keyword_case },
         .{ "if", .keyword_if },
-        .{ "then", .keyword_then },
         .{ "else", .keyword_else },
+        .{ "do", .keyword_do },
         .{ "while", .keyword_while },
+        .{ "and", .keyword_and },
+        .{ "or", .keyword_or },
     });
 };
 
@@ -193,6 +207,10 @@ pub fn next(self: *Self) Token {
             ';' => {
                 self.index += 1;
                 result.tag = .semicolon;
+            },
+            ':' => {
+                self.index += 1;
+                result.tag = .colon;
             },
             ',' => {
                 self.index += 1;
