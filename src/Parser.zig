@@ -297,6 +297,27 @@ const oper_table = std.enums.directEnumArrayDefault(Token.Tag, OperInfo, .{ .pre
     .slash = .{ .prec = .arithmetic_prod },
 });
 
+fn expectAssignExpr(p: *Parser) Error!Node.Index {
+    const lhs = try p.expectExpr();
+    switch (p.tokenTag(p.tok_i)) {
+        .equal,
+        .plus_equal,
+        .minus_equal,
+        .asterisk_equal,
+        .slash_equal,
+        => {
+            const op = p.nextToken();
+            const rhs = try p.expectExpr();
+            return p.addNode(.{
+                .main_token = op,
+                .kind = .assign_op,
+                .data = .{ .node_and_node = .{ lhs, rhs } },
+            });
+        },
+        else => return lhs,
+    }
+}
+
 fn expectExpr(p: *Parser) Error!Node.Index {
     return try p.parseExpr() orelse return p.failError(.{ .expected_expr = p.tokenTag(p.tok_i) }, p.tokenSpan(p.tok_i));
 }
@@ -486,7 +507,7 @@ fn parseBlock(p: *Parser) Error!?Node.Index {
                 .expected = .r_brace,
                 .prev = start_token,
             } }, p.tokenSpan(p.tok_i)),
-            else => try p.expectExpr(),
+            else => try p.expectAssignExpr(),
         };
 
         try p.scratch.append(p.gpa, node);

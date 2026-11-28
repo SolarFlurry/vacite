@@ -50,9 +50,11 @@ pub const ExtraIndex = enum(u32) { _ };
 pub const Symbol = struct {
     value: Value,
     type: Type.Ref,
+    is_mutable: bool,
 
     pub fn init(ref: Type.Ref, value: Value) Symbol {
         return .{
+            .is_mutable = false,
             .value = value,
             .type = ref,
         };
@@ -185,8 +187,6 @@ pub const Scope = struct {
 
         base: Scope = .{ .kind = .local_var },
         parent: *Scope,
-        /// if it was initialised with `var`
-        is_var: bool,
         /// the identifier string
         ident: []const u8,
         symbol: Symbol,
@@ -378,13 +378,13 @@ fn emitError(s: *Self, data: Diagnostic.Data, span: Span) Error!void {
     try s.diagnositcs.add(.{ .level = .@"error", .data = data, .span = span });
 }
 
-pub fn addScope(s: *Self, comptime T: type, scope: T) Allocator.Error!*Scope {
+fn addScope(s: *Self, comptime T: type, scope: T) Allocator.Error!*Scope {
     const scope_ptr = try s.scope_arena.create(T);
     scope_ptr.* = scope;
     return &scope_ptr.base;
 }
 
-pub fn emitOpWithWidth(s: *Self, width: Opcode, op: Opcode.Instr) Error!void {
+fn emitOpWithWidth(s: *Self, width: Opcode, op: Opcode.Instr) Error!void {
     s.last_emitted = .{
         .instr = op,
         .idx = @intCast(s.bytecode.items.len),
@@ -393,7 +393,7 @@ pub fn emitOpWithWidth(s: *Self, width: Opcode, op: Opcode.Instr) Error!void {
     try s.bytecode.append(s.gpa, @backingInt(op));
 }
 
-pub fn emitOp(s: *Self, op: Opcode.Instr) Error!void {
+fn emitOp(s: *Self, op: Opcode.Instr) Error!void {
     s.last_emitted = .{
         .instr = op,
         .idx = @intCast(s.bytecode.items.len),
@@ -406,7 +406,7 @@ const Jump = struct {
     instr_idx: u32,
 };
 
-pub fn emitJumpOp(s: *Self, op: Opcode.Instr) Error!Jump {
+fn emitJumpOp(s: *Self, op: Opcode.Instr) Error!Jump {
     const current_idx = s.bytecode.items.len;
     try s.emitOpWithWidth(.width32, op);
 
@@ -419,7 +419,7 @@ pub fn emitJumpOp(s: *Self, op: Opcode.Instr) Error!Jump {
     };
 }
 
-pub fn patchJump(s: *Self, jump: Jump) void {
+fn patchJump(s: *Self, jump: Jump) void {
     const current: i64 = s.last_emitted.idx;
     const jump_instr: i64 = @intCast(jump.instr_idx);
     const relative: i32 = @intCast(current - jump_instr);
@@ -427,19 +427,19 @@ pub fn patchJump(s: *Self, jump: Jump) void {
     @memcpy(s.bytecode.items[jump.patch_idx .. jump.patch_idx + 4], std.mem.asBytes(&relative));
 }
 
-pub fn allocReg(s: *Self) u8 {
+fn allocReg(s: *Self) u8 {
     const result = s.allocated_regs;
     s.allocated_regs += 1;
     if (s.allocated_regs > s.stack_size) s.stack_size = s.allocated_regs;
     return result;
 }
 
-pub fn emitVal(s: *Self, value: anytype) Error!void {
+fn emitVal(s: *Self, value: anytype) Error!void {
     // std.debug.print("Emit val: {any}\n", .{value});
     try s.bytecode.appendSlice(s.gpa, std.mem.asBytes(&value));
 }
 
-pub fn emitIntFromToken(s: *Self, tok_i: TokenIndex) Error!void {
+fn emitIntFromToken(s: *Self, tok_i: TokenIndex) Error!void {
     const token = s.ast.tokens.get(tok_i);
 
     // if the lexer correctly tokenises, then the string should be a valid integer (unless overflow)
@@ -530,6 +530,7 @@ fn genFuncDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
     try container.decls.append(s.gpa, .{
         s.ast.tokenString(decl_node.main_token + 1),
         .{
+            .is_mutable = false,
             .value = .{ .constant = constant },
             .type = try s.addType(.{
                 .func = .{ .return_type = return_type },
@@ -568,9 +569,9 @@ fn genVarDecl(s: *Self, scope: *Scope, decl: Node.Index, return_info: *const Ret
 
     return s.addScope(Scope.LocalVar, .{
         .parent = scope,
-        .is_var = s.ast.tokenTag(node.main_token) == .keyword_var,
         .ident = s.ast.tokenString(node.main_token + 1),
         .symbol = .{
+            .is_mutable = s.ast.tokenTag(node.main_token) == .keyword_var,
             .type = var_type,
             .value = .{ .reg = var_reg },
         },
@@ -640,6 +641,10 @@ fn genTypeExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!Type.Ref {
 fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
     const node = s.ast.getNode(expr);
     return switch (node.kind) {
+        .assign_op => {
+            try s.genAssignment(scope, return_info, expr);
+            return .void;
+        },
         .infix_op => try s.genBinOp(scope, node, return_info),
         .prefix_op => @panic("Prefix op not implemented yet"),
         .int_literal => try s.genInt(node),
@@ -790,6 +795,91 @@ fn genInt(s: *Self, node: Node) Error!Type.Ref {
     try s.emitIntFromToken(node.main_token);
 
     return .int;
+}
+
+/// returns:
+///   - the type of the lvalue
+///   - the register location
+fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Ref, u8 } {
+    const lvalue = s.ast.getNode(node);
+    switch (lvalue.kind) {
+        .func_decl,
+        .func_proto,
+        .root,
+        .var_decl,
+        => unreachable,
+
+        .@"if",
+        .if_else,
+        .forever,
+        .for_cond,
+        .for_cond_else,
+        .@"for",
+        .for_else,
+        .@"return",
+        .assign_op,
+        .block,
+        .func_call,
+        .int_literal,
+        .infix_op,
+        .prefix_op,
+        .string_literal,
+        => {
+            try s.emitError(
+                .{ .direct_msg = "Invalid left-hand side of assignment" },
+                s.ast.nodeSpan(node),
+            );
+            return .{ .poison, 0 };
+        },
+
+        .identifier => {
+            const ident = s.ast.tokenString(lvalue.main_token);
+            const symbol = scope.getSymbol(ident) orelse {
+                try s.emitError(
+                    .{ .direct_msg = "Use of undeclared identifier" },
+                    s.ast.nodeSpan(node),
+                );
+                return .{ .poison, 0 };
+            };
+
+            if (!symbol.is_mutable) {
+                try s.emitError(
+                    .{ .direct_msg = "Cannot assign to constant" },
+                    s.ast.nodeSpan(node),
+                );
+                return .{ .poison, 0 };
+            }
+
+            if (symbol.value != .reg) {
+                try s.emitError(
+                    .{ .direct_msg = "Cannot assign to non-runtime value" },
+                    s.ast.nodeSpan(node),
+                );
+                return .{ .poison, 0 };
+            }
+
+            return .{ symbol.type, symbol.value.reg };
+        },
+    }
+}
+
+fn genAssignment(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!void {
+    const assignment = s.ast.getNode(node);
+    const lvalue, const rvalue = assignment.data.node_and_node;
+
+    const lvalue_type, const lvalue_reg = try s.genLvalExpr(scope, lvalue);
+    const rvalue_type = try s.genExpr(scope, rvalue, return_info);
+
+    if (!s.typesEql(lvalue_type, rvalue_type)) {
+        try s.emitError(
+            .{ .expected_type = .{ .expected = lvalue_type, .found = rvalue_type } },
+            s.ast.nodeSpan(rvalue),
+        );
+        return;
+    }
+
+    try s.emitOp(.store_to_reg);
+    try s.emitVal(lvalue_reg);
 }
 
 fn genReturn(s: *Self, scope: *Scope, node: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {

@@ -66,6 +66,14 @@ pub const Node = struct {
         /// main_token: operator
         /// data: node
         prefix_op,
+        /// a = b
+        /// a += b
+        ///
+        /// main_token: operator
+        /// data: node_and_node
+        ///    0: lvalue
+        ///    1: rvalue
+        assign_op,
         /// { stmts; }
         ///
         /// main_token: `{`
