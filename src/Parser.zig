@@ -170,6 +170,7 @@ fn parseContainerMembers(p: *Parser) Error!ExtraRange {
         const node = switch (p.tokenTag(p.tok_i)) {
             .keyword_let,
             .keyword_func,
+            .keyword_var,
             => try p.parseDecl(),
             .eof, .r_brace => break,
             else => return p.failError(.{ .expected_decl = p.tokenTag(p.tok_i) }, p.tokenSpan(p.tok_i)),
@@ -199,7 +200,9 @@ fn parseContainerMembers(p: *Parser) Error!ExtraRange {
 fn parseDecl(p: *Parser) Error!Node.Index {
     switch (p.tokenTag(p.tok_i)) {
         .keyword_func => return p.parseFuncDecl(),
-        .keyword_let => return p.parseVarDecl(),
+        .keyword_let,
+        .keyword_var,
+        => return p.parseVarDecl(),
         else => {
             return p.failError(.{ .expected_decl = p.tokenTag(p.tok_i) }, p.tokenSpan(p.tok_i));
         },
@@ -207,7 +210,9 @@ fn parseDecl(p: *Parser) Error!Node.Index {
 }
 
 fn parseVarDecl(p: *Parser) Error!Node.Index {
-    const decl_token = p.eatToken(.keyword_let).?;
+    const decl_token = p.nextToken();
+    assert(p.tokenTag(decl_token) == .keyword_let or p.tokenTag(decl_token) == .keyword_var);
+
     _ = try p.expectToken(.identifier);
 
     var type_expr: Node.OptionalIndex = .none;
