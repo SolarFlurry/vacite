@@ -5,7 +5,8 @@ func run() int {
 }
 
 func main() int {
-    if true {
+    if !true {
+        return 0;
         let foo = false;
     }
     return run();

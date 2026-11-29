@@ -8,7 +8,9 @@ const TokenIndex = Ast.TokenIndex;
 const debug = @import("debug.zig");
 const Diagnostics = @import("Diagnostics.zig");
 const Diagnostic = Diagnostics.Diagnostic;
-const Span = @import("Lexer.zig").Span;
+const Lexer = @import("Lexer.zig");
+const Span = Lexer.Span;
+const Token = Lexer.Token;
 const Vm = @import("Vm.zig");
 const Opcode = Vm.Opcode;
 
@@ -87,8 +89,11 @@ pub const Type = union(enum(u8)) {
         bool,
         str,
         type,
+        // the absence of a value
         void,
+        // a type that will never exist (i.e the result of a return)
         noreturn,
+        // an error type, will never appear in runtime code
         poison,
         _,
 
@@ -407,11 +412,12 @@ const Jump = struct {
 };
 
 fn emitJumpOp(s: *Self, op: Opcode.Instr) Error!Jump {
-    const current_idx = s.bytecode.items.len;
     try s.emitOpWithWidth(.width32, op);
 
     const patch_idx = s.bytecode.items.len;
     _ = try s.bytecode.addManyAsArray(s.gpa, 4);
+
+    const current_idx = s.bytecode.items.len;
 
     return .{
         .patch_idx = @intCast(patch_idx),
@@ -420,7 +426,7 @@ fn emitJumpOp(s: *Self, op: Opcode.Instr) Error!Jump {
 }
 
 fn patchJump(s: *Self, jump: Jump) void {
-    const current: i64 = s.last_emitted.idx;
+    const current: i64 = @intCast(s.bytecode.items.len);
     const jump_instr: i64 = @intCast(jump.instr_idx);
     const relative: i32 = @intCast(current - jump_instr);
 
@@ -646,7 +652,7 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
             return .void;
         },
         .infix_op => try s.genBinOp(scope, node, return_info),
-        .prefix_op => @panic("Prefix op not implemented yet"),
+        .prefix_op => try s.genUnOp(scope, return_info, expr),
         .int_literal => try s.genInt(node),
         .identifier => {
             const token = s.ast.tokens.get(node.main_token);
@@ -734,22 +740,41 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
     };
 }
 
+const OpKind = enum {
+    unknown,
+    comparison,
+    arithmetic,
+};
+
+const op_kind_map = std.enums.directEnumArrayDefault(
+    Token.Tag,
+    struct { OpKind, Opcode.Instr },
+    .{ .unknown, .func_return },
+    0,
+    .{
+        .plus = .{ .arithmetic, .int_add },
+        .minus = .{ .arithmetic, .int_sub },
+        .asterisk = .{ .arithmetic, .int_mul },
+        .slash = .{ .arithmetic, .int_div },
+        .l_arrow = .{ .comparison, .int_less },
+        .l_arrow_equal = .{ .comparison, .int_less_or_equal },
+        .r_arrow = .{ .comparison, .int_greater },
+        .r_arrow_equal = .{ .comparison, .int_greater_or_equal },
+    },
+);
+
 fn genBinOp(s: *Self, scope: *Scope, node: Node, return_info: *const ReturnInfo) Error!Type.Ref {
     const start_regs = s.allocated_regs;
+    const token = s.ast.tokenTag(node.main_token);
 
-    const op: Opcode.Instr = switch (s.ast.tokenTag(node.main_token)) {
-        .plus => .int_add,
-        .minus => .int_sub,
-        .asterisk => .int_mul,
-        .slash => .int_div,
-        else => unreachable,
-    };
+    const op_kind, const op = op_kind_map[@backingInt(token)];
+    assert(op_kind != .unknown);
 
     var lhs_type: Type.Ref = undefined;
     var rhs_type: Type.Ref = undefined;
 
     const rhs = s.ast.getNode(node.data.node_and_node.@"1");
-    if (rhs.kind == .int_literal) {
+    if (rhs.kind == .int_literal and op_kind == .arithmetic) {
         // if rhs is literal we can use the imm version instead
         // subtracting 4 to non-imm int op results in imm [`@import("Vm.zig").Opcode`]
         const imm_op: Opcode.Instr = @fromBackingInt(@backingInt(op) - 4);
@@ -787,7 +812,41 @@ fn genBinOp(s: *Self, scope: *Scope, node: Node, return_info: *const ReturnInfo)
         return .poison;
     }
 
-    return s.commonType(lhs_type, rhs_type);
+    return switch (op_kind) {
+        .arithmetic => s.commonType(lhs_type, rhs_type),
+        .comparison => .bool,
+        .unknown => unreachable,
+    };
+}
+
+fn genUnOp(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
+    const un_op = s.ast.getNode(node);
+
+    const operand_type = try s.genExpr(scope, un_op.data.node, return_info);
+
+    switch (s.ast.tokenTag(un_op.main_token)) {
+        .minus => {
+            if (!s.typesEql(operand_type, .int)) {
+                try s.emitError(
+                    .{ .expected_type = .{ .expected = .int, .found = operand_type } },
+                    s.ast.nodeSpan(un_op.data.node),
+                );
+            }
+            try s.emitOp(.int_negate);
+            return .int;
+        },
+        .bang => {
+            if (!s.typesEql(operand_type, .bool)) {
+                try s.emitError(
+                    .{ .expected_type = .{ .expected = .bool, .found = operand_type } },
+                    s.ast.nodeSpan(un_op.data.node),
+                );
+            }
+            try s.emitOp(.bool_not);
+            return .bool;
+        },
+        else => unreachable,
+    }
 }
 
 fn genInt(s: *Self, node: Node) Error!Type.Ref {

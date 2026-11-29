@@ -67,6 +67,16 @@ pub const Opcode = enum(u8) {
     int_mul,
     int_div,
 
+    int_negate,
+
+    int_equal,
+    int_greater,
+    int_greater_or_equal,
+    int_less,
+    int_less_or_equal,
+
+    bool_not,
+
     func_return,
 
     jump_if_false,
@@ -202,7 +212,7 @@ pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!voi
 
         switch (instr) {
             .load_int_imm => s.acc = .{ .int = s.readBytes(i64, width) },
-            .load_constant => s.acc.heap_obj = @constCast(s.constants[s.readBytes(usize, width)]),
+            .load_constant => s.acc = .{ .heap_obj = @constCast(s.constants[s.readBytes(usize, width)]) },
             .load_true => s.acc = .{ .bool = true },
             .load_false => s.acc = .{ .bool = false },
 
@@ -234,6 +244,36 @@ pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!voi
                 const reg = s.readBytes(usize, width);
                 s.acc.int = @divTrunc(s.acc.int, s.getReg(reg).int);
             },
+
+            .int_negate => s.acc.int = -s.acc.int,
+
+            .int_equal => {
+                const reg = s.readBytes(usize, width);
+                const result = s.acc.int == s.getReg(reg).int;
+                s.acc = .{ .bool = result };
+            },
+            .int_greater => {
+                const reg = s.readBytes(usize, width);
+                const result = s.acc.int > s.getReg(reg).int;
+                s.acc = .{ .bool = result };
+            },
+            .int_greater_or_equal => {
+                const reg = s.readBytes(usize, width);
+                const result = s.acc.int >= s.getReg(reg).int;
+                s.acc = .{ .bool = result };
+            },
+            .int_less => {
+                const reg = s.readBytes(usize, width);
+                const result = s.acc.int < s.getReg(reg).int;
+                s.acc = .{ .bool = result };
+            },
+            .int_less_or_equal => {
+                const reg = s.readBytes(usize, width);
+                const result = s.acc.int <= s.getReg(reg).int;
+                s.acc = .{ .bool = result };
+            },
+
+            .bool_not => s.acc.bool = !s.acc.bool,
 
             .func_return => {
                 try writer.writeAll("returned: ");

@@ -284,6 +284,7 @@ const OperInfo = struct {
     const Prec = enum(u8) {
         bottom,
 
+        comparison,
         arithmetic_sum,
         arithmetic_prod,
 
@@ -300,6 +301,11 @@ const oper_table = std.enums.directEnumArrayDefault(Token.Tag, OperInfo, .{ .pre
     .minus = .{ .prec = .arithmetic_sum },
     .asterisk = .{ .prec = .arithmetic_prod },
     .slash = .{ .prec = .arithmetic_prod },
+    .equal_equal = .{ .prec = .comparison },
+    .l_arrow = .{ .prec = .comparison },
+    .l_arrow_equal = .{ .prec = .comparison },
+    .r_arrow = .{ .prec = .comparison },
+    .r_arrow_equal = .{ .prec = .comparison },
 });
 
 fn expectAssignExpr(p: *Parser) Error!Node.Index {
@@ -332,7 +338,7 @@ fn parseExpr(p: *Parser) Error!?Node.Index {
 }
 
 fn parseExprPrecedence(p: *Parser, min_prec: OperInfo.Prec) Error!?Node.Index {
-    var node = try p.parsePrimaryExpr() orelse return null;
+    var node = try p.parsePrefixExpr() orelse return null;
 
     while (true) {
         const tok_tag = p.tokenTag(p.tok_i);
@@ -364,11 +370,15 @@ fn parsePrefixExpr(p: *Parser) Error!?Node.Index {
         else => return p.parsePrimaryExpr(),
     }
 
-    return p.addNode(.{
+    return try p.addNode(.{
         .main_token = p.nextToken(),
         .kind = .prefix_op,
-        .data = .{ .node = p.parsePrefixExpr() },
+        .data = .{ .node = try p.expectPrefixExpr() },
     });
+}
+
+fn expectPrefixExpr(p: *Parser) Error!Node.Index {
+    return try p.parsePrefixExpr() orelse return p.failError(.{ .expected_expr = p.tokenTag(p.tok_i) }, p.tokenSpan(p.tok_i));
 }
 
 fn parsePrimaryExpr(p: *Parser) Error!?Node.Index {

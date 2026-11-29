@@ -38,6 +38,10 @@ pub const Token = struct {
         r_paren,
         l_brack,
         r_brack,
+        l_arrow,
+        l_arrow_equal,
+        r_arrow,
+        r_arrow_equal,
         semicolon,
         colon,
         equal,
@@ -51,6 +55,7 @@ pub const Token = struct {
         slash,
         slash_equal,
         comma,
+        bang,
 
         pub fn describe(tag: Tag) []const u8 {
             return switch (tag) {
@@ -79,6 +84,10 @@ pub const Token = struct {
                 .r_paren => "')'",
                 .l_brack => "'['",
                 .r_brack => "']'",
+                .l_arrow => "'<'",
+                .l_arrow_equal => "'<='",
+                .r_arrow => "'>'",
+                .r_arrow_equal => "'>=",
                 .semicolon => "';'",
                 .colon => "':'",
                 .equal => "'='",
@@ -92,6 +101,7 @@ pub const Token = struct {
                 .slash => "'/'",
                 .slash_equal => "'/='",
                 .comma => "','",
+                .bang => "'!'",
                 .invalid => "(unknown)",
             };
         }
@@ -128,6 +138,8 @@ const State = enum {
     minus,
     asterisk,
     slash,
+    l_arrow,
+    r_arrow,
 };
 
 pub fn init(source: [:0]const u8) Self {
@@ -180,6 +192,8 @@ pub fn next(self: *Self) Token {
             '-' => continue :state .minus,
             '*' => continue :state .asterisk,
             '/' => continue :state .slash,
+            '<' => continue :state .l_arrow,
+            '>' => continue :state .r_arrow,
             '(' => {
                 self.index += 1;
                 result.tag = .l_paren;
@@ -215,6 +229,10 @@ pub fn next(self: *Self) Token {
             ',' => {
                 self.index += 1;
                 result.tag = .comma;
+            },
+            '!' => {
+                self.index += 1;
+                result.tag = .bang;
             },
             else => continue :state .invalid,
         },
@@ -330,6 +348,26 @@ pub fn next(self: *Self) Token {
                     result.tag = .slash_equal;
                 },
                 else => result.tag = .slash,
+            }
+        },
+        .l_arrow => {
+            self.index += 1;
+            switch (self.source[self.index]) {
+                '=' => {
+                    self.index += 1;
+                    result.tag = .l_arrow_equal;
+                },
+                else => result.tag = .l_arrow,
+            }
+        },
+        .r_arrow => {
+            self.index += 1;
+            switch (self.source[self.index]) {
+                '=' => {
+                    self.index += 1;
+                    result.tag = .r_arrow_equal;
+                },
+                else => result.tag = .r_arrow,
             }
         },
     }
