@@ -411,13 +411,22 @@ const Jump = struct {
     instr_idx: u32,
 };
 
-fn emitJumpOp(s: *Self, op: Opcode.Instr) Error!Jump {
+fn emitJumpTo(s: *Self, op: Opcode.Instr, loc: usize) Error!void {
+    const current: i64 = @intCast(s.bytecode.items.len);
+    const to_idx: i64 = @intCast(loc);
+    const relative: i32 = @intCast(to_idx - current);
+
+    try s.emitOpWithWidth(.width32, op);
+    try s.emitVal(relative);
+}
+
+fn emitPatchedJump(s: *Self, op: Opcode.Instr) Error!Jump {
+    const current_idx = s.bytecode.items.len;
+
     try s.emitOpWithWidth(.width32, op);
 
     const patch_idx = s.bytecode.items.len;
     _ = try s.bytecode.addManyAsArray(s.gpa, 4);
-
-    const current_idx = s.bytecode.items.len;
 
     return .{
         .patch_idx = @intCast(patch_idx),
@@ -989,7 +998,7 @@ fn genIfSimple(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: No
         return .poison;
     }
 
-    const jump = try s.emitJumpOp(.jump_if_false);
+    const jump = try s.emitPatchedJump(.jump_if_false);
 
     const then_type = try s.genExpr(scope, if_expr.data.node_and_node.@"1", return_info);
     s.patchJump(jump);
@@ -1012,12 +1021,12 @@ fn genIfElse(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node
         return .poison;
     }
 
-    const else_jump = try s.emitJumpOp(.jump_if_false);
+    const else_jump = try s.emitPatchedJump(.jump_if_false);
 
     const then_else: Node.IfElse = s.ast.extraData(if_expr.data.node_and_extra.extra, Node.IfElse);
 
     const then_type = try s.genExpr(scope, then_else.then_expr, return_info);
-    const out_jump = try s.emitJumpOp(.jump);
+    const out_jump = try s.emitPatchedJump(.jump);
 
     s.patchJump(else_jump);
     const else_type = try s.genExpr(scope, then_else.else_expr, return_info);

@@ -196,6 +196,7 @@ fn readBytes(s: *Vm, comptime T: type, width: u8) T {
 
 pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!void {
     while (true) {
+        const start_pc = s.pc;
         const opcode = s.readInstr();
 
         const width: u8 = switch (opcode) {
@@ -295,15 +296,19 @@ pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!voi
                 s.fp = stack_frame.callee_fp;
             },
 
-            .jump_if_false => if (!s.acc.bool) {
+            .jump_if_false => {
                 const offset = s.readBytes(isize, width);
-                // a zig trick to add an isize to a usize because of the
-                // annoying integer rules of zig
-                s.pc +%= @bitCast(offset);
+                if (!s.acc.bool) {
+                    // a zig trick to add an isize to a usize because of the
+                    // annoying integer rules of zig
+                    s.pc = start_pc;
+                    s.pc +%= @bitCast(offset);
+                }
             },
             .jump => {
                 const offset = s.readBytes(isize, width);
                 // ditto
+                s.pc = start_pc;
                 s.pc +%= @bitCast(offset);
             },
             .call => {
