@@ -349,7 +349,6 @@ pub fn parse(
 pub fn genBytecode(
     s: *Ast,
     gpa: Allocator,
-    writer: *std.Io.Writer,
     diagnostics: *Diagnostics,
     should_print_bytecode: bool,
 ) BytecodeGen.Error!Vm {
@@ -363,7 +362,6 @@ pub fn genBytecode(
         gpa,
         constants_arena.allocator(),
         scopes_arena.allocator(),
-        writer,
         diagnostics,
         should_print_bytecode,
     );

@@ -131,10 +131,10 @@ fn run(
     };
     defer ast.deinit(gpa);
 
-    if (debug_flags.tokens) try debug.debugTokens(&ast, writer);
-    if (debug_flags.ast) try debug.debugAst(&ast, writer);
+    if (debug_flags.tokens) try debug.debugTokens(&ast);
+    if (debug_flags.ast) try debug.debugAst(&ast);
 
-    var vm = ast.genBytecode(gpa, writer, &diagnostics, debug_flags.bytecode) catch |err| {
+    var vm = ast.genBytecode(gpa, &diagnostics, debug_flags.bytecode) catch |err| {
         if (err != error.GenError) return err;
         try diagnostics.reportAll(&ast, writer);
         return;

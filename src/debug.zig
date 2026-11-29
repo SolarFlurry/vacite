@@ -7,18 +7,28 @@ const Vm = @import("Vm.zig");
 const BytecodeArray = Vm.BytecodeArray;
 const Opcode = Vm.Opcode;
 
-pub fn debugAst(s: *const Ast, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    try writer.writeByte('\n');
-
+pub fn debugAst(s: *const Ast) std.Io.Writer.Error!void {
     const root_node = s.nodes.get(0);
     const decls = s.extraDataSlice(root_node.data.extra_range, Node.Index);
+
+    var buffer: [64]u8 = undefined;
+    const debug_writer = std.debug.lockStderr(&buffer);
+    defer std.debug.unlockStderr();
+    const writer = &debug_writer.file_writer.interface;
+
+    try writer.writeByte('\n');
 
     for (decls) |decl| {
         try printNode(s, writer, decl, 0);
     }
 }
 
-pub fn debugTokens(s: *const Ast, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+pub fn debugTokens(s: *const Ast) std.Io.Writer.Error!void {
+    var buffer: [64]u8 = undefined;
+    const debug_writer = std.debug.lockStderr(&buffer);
+    defer std.debug.unlockStderr();
+    const writer = &debug_writer.file_writer.interface;
+
     for (0..s.tokens.len) |i| {
         const token = s.tokens.get(i);
 
@@ -83,11 +93,25 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
             const ident = s.tokens.get(node.main_token);
             try print(writer, " `{s}`\n", .{s.source[ident.loc.start..ident.loc.end]});
         },
+        .forever => {
+            try print(writer, "\n", .{});
+            try printNode(s, writer, node.data.node, indent + 1);
+        },
+        .for_cond => {
+            try print(writer, "\n", .{});
+            try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
+            try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
+        },
         else => try writer.writeByte('\n'),
     }
 }
 
-pub fn debugBytecode(s: []const u8, instrs_offset: usize, writer: *std.Io.Writer) !void {
+pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
+    var buffer: [64]u8 = undefined;
+    const debug_writer = std.debug.lockStderr(&buffer);
+    defer std.debug.unlockStderr();
+    const writer = &debug_writer.file_writer.interface;
+
     var i: usize = instrs_offset;
 
     while (i < s.len) {

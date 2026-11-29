@@ -33,7 +33,6 @@ bytecode: std.ArrayList(u8),
 types: std.MultiArrayList(Type),
 /// extra data associated with types
 types_data: std.ArrayList(u32),
-writer: *std.Io.Writer,
 allocated_regs: u8,
 stack_size: u8,
 should_print_bytecode: bool,
@@ -290,12 +289,10 @@ pub fn init(
     gpa: Allocator,
     constants_arena: Allocator,
     scope_arena: Allocator,
-    writer: *std.Io.Writer,
     diagnostics: *Diagnostics,
     should_print_bytecode: bool,
 ) Self {
     return .{
-        .writer = writer,
         .stack_size = 0,
         .entry_fn = null,
         .allocated_regs = 0,
