@@ -45,7 +45,7 @@ expression.
 Variables declared with `let` are immutable. This is the preferred way to declare variables. To
 declare a mutable variable, use `var`:
 
-```
+```vacite
 var mutable = 3;
 mutable = 9; -- can be mutated
 ```
@@ -62,9 +62,12 @@ It is recommended to use 'zero' values when an initial expression is not desired
 - `str` uses `""`
 - `bool` uses `false`
 
+Any declaration or expression that ends in a right brace (`}`) does not need a semicolon delimiting
+it.
+
 ## Assignment
 
-THe `=` operator assigns a value to a variable or location.
+The `=` operator assigns a value to a variable or location.
 
 ```vacite
 x = 42; -- assigns 42 to variable x
@@ -72,7 +75,7 @@ x = 42; -- assigns 42 to variable x
 
 ## Identifiers
 
-Valid identifiers use the regex `[a-zA-Z][a-zA-Z0-9\-]*`, or raw identifiers can be used if it you
+Valid identifiers use the regex `[a-zA-Z][a-zA-Z0-9\-]*`, or raw identifiers can be used if you
 require other characters or keywords: `` `pi π` ``
 
 ```vacite
@@ -138,13 +141,13 @@ Comments are not allowed between multi-line string tokens.
 
 You can interpolate a string by using `\(expr)` in the middle of a string:
 
-```
-let a = "amazing"
+```vacite
+let a = "amazing";
 
 io.stdout.println("Hello \(a) world!");
 ```
 
-#### Comments
+## Comments
 
 Comments start with `--`. There are no multi-line comments in Vacite:
 
@@ -161,7 +164,7 @@ There are 3 control flow constructs in Vacite, each of which can be used in an e
 
 ### `if`
 
-The if expression evaluates the 'then' branch if the condition supplied is true, else it evaluates
+The `if` expression evaluates the 'then' branch if the condition supplied is true, else it evaluates
 the 'else' branch.
 
 ```vacite
@@ -222,7 +225,7 @@ for i < 5; i += 1 {
 Strings are also an iterator:
 
 ```vacite
-let string = "hello world"
+let string = "hello world";
 
 -- prints "HELLO WORLD"
 for string -> let c {
@@ -240,5 +243,6 @@ io.stdout.println(case c {
     'A'..='Z': "UPPERCASE",
     'a'..='z': "lowercase",
     '@': "(around-case)?",
+    else: "nO cAsE"
 });
 ```
