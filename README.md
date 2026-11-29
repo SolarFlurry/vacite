@@ -33,3 +33,5 @@ To build with release:
 ```sh
 zig build --release=fast
 ```
+
+Start with the [language overview](./docs/overview.md).
