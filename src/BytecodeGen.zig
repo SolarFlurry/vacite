@@ -765,6 +765,7 @@ const op_kind_map = std.enums.directEnumArrayDefault(
         .minus = .{ .arithmetic, .int_sub },
         .asterisk = .{ .arithmetic, .int_mul },
         .slash = .{ .arithmetic, .int_div },
+        .equal_equal = .{ .comparison, .int_equal },
         .l_arrow = .{ .comparison, .int_less },
         .l_arrow_equal = .{ .comparison, .int_less_or_equal },
         .r_arrow = .{ .comparison, .int_greater },
