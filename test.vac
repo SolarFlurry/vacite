@@ -8,6 +8,6 @@ func main() int {
     if !true {
         return 0;
         let foo = false;
-    }
+    } else: 1;
     return run();
 }

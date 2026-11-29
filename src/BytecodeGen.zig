@@ -608,7 +608,16 @@ fn genBlock(s: *Self, base: *Scope, block: Node.Index, return_info: *const Retur
         const stmt_node = s.ast.getNode(stmt);
         switch (stmt_node.kind) {
             .var_decl => scope = try s.genVarDecl(scope, stmt, return_info),
-            else => _ = try s.genExpr(scope, stmt, return_info),
+            else => {
+                const expr_type = try s.genExpr(scope, stmt, return_info);
+                if (s.typesEql(expr_type, .noreturn)) {
+                    return .noreturn;
+                }
+
+                if (!s.typesEql(expr_type, .void)) {
+                    // TODO: add a warning diagnostic when result of expression is unused
+                }
+            },
         }
     }
 
