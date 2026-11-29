@@ -232,7 +232,7 @@ fn parseVarDecl(p: *Parser) Error!Node.Index {
 }
 
 fn parseFuncDecl(p: *Parser) Error!Node.Index {
-    const fn_token = p.eatToken(.keyword_func).?;
+    const fn_token = p.eatToken(.keyword_func) orelse unreachable;
 
     const func_node_idx = try p.reserveNode();
 
@@ -460,6 +460,7 @@ fn parsePrimaryTypeExpr(p: *Parser) Error!?Node.Index {
             return expr;
         },
         .keyword_if => return try p.parseIfExpr(),
+        .keyword_for => return try p.parseForExpr(),
         else => return null,
     };
 
@@ -470,18 +471,23 @@ fn parsePrimaryTypeExpr(p: *Parser) Error!?Node.Index {
     });
 }
 
+/// parses the `: expr` or `{...}` of an `if`, `for` or `case`
+/// e.g `if cond: expr` or `for cond {...}`
+fn parseControlBody(p: *Parser) Error!Node.Index {
+    const colon_or_lbrace = p.tokenTag(p.tok_i);
+    if (colon_or_lbrace == .l_brace) {
+        return try p.parseBlock() orelse unreachable;
+    } else {
+        _ = try p.expectToken(.colon);
+        return try p.expectExpr();
+    }
+}
+
 fn parseIfExpr(p: *Parser) Error!?Node.Index {
     const if_tok = p.eatToken(.keyword_if) orelse return null;
     const cond_expr = try p.expectExpr();
 
-    const colon_or_lbrace = p.tokenTag(p.tok_i);
-
-    const then_expr: Node.Index = if (colon_or_lbrace == .l_brace)
-        try p.parseBlock() orelse unreachable
-    else then: {
-        _ = try p.expectToken(.colon);
-        break :then try p.expectExpr();
-    };
+    const then_expr = try p.parseControlBody();
 
     _ = p.eatToken(.keyword_else) orelse {
         return try p.addNode(.{
@@ -491,12 +497,7 @@ fn parseIfExpr(p: *Parser) Error!?Node.Index {
         });
     };
 
-    const else_expr = if (p.tokenTag(p.tok_i) == .l_brace)
-        try p.parseBlock() orelse unreachable
-    else blk: {
-        _ = try p.expectToken(.colon);
-        break :blk try p.expectExpr();
-    };
+    const else_expr = try p.parseControlBody();
 
     return try p.addNode(.{
         .main_token = if_tok,
@@ -554,5 +555,46 @@ fn parseBlock(p: *Parser) Error!?Node.Index {
         .kind = .block,
         .main_token = start_token,
         .data = .{ .extra_range = try p.listToSpan(p.scratch.items[scratch_top..]) },
+    });
+}
+
+fn parseForExpr(p: *Parser) Error!Node.Index {
+    const for_token = p.eatToken(.keyword_for) orelse unreachable;
+
+    if (p.tokenTag(p.tok_i) == .l_brace or p.tokenTag(p.tok_i) == .colon) {
+        const body = try p.parseControlBody();
+        return p.addNode(.{
+            .kind = .forever,
+            .main_token = for_token,
+            .data = .{ .node = body },
+        });
+    }
+
+    // TODO: parse the `for pre; cond; post {}` form
+    const cond = try p.expectExpr();
+    const body = try p.parseControlBody();
+
+    if (p.eatToken(.keyword_else)) |_| {
+        const else_expr = try p.parseControlBody();
+        return p.addNode(.{
+            .main_token = for_token,
+            .kind = .for_cond_else,
+            .data = .{ .node_and_extra = .{
+                .node = cond,
+                .extra = try p.addExtraStruct(Node.ForCondElse{
+                    .body = body,
+                    .@"else" = else_expr,
+                }),
+            } },
+        });
+    }
+
+    return p.addNode(.{
+        .main_token = for_token,
+        .kind = .for_cond,
+        .data = .{ .node_and_node = .{
+            .@"0" = cond,
+            .@"1" = body,
+        } },
     });
 }

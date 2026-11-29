@@ -530,10 +530,15 @@ fn genFuncDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
     const constant = try s.createBytecode(bytecode_offset);
 
     if (s.should_print_bytecode) {
-        if (is_main_func) try s.writer.writeAll("entry ");
-        try s.writer.print("func \"{s}\":\n", .{ident});
-        try debug.debugBytecode(s.bytecode.items, bytecode_offset, s.writer);
-        try s.writer.writeByte('\n');
+        if (is_main_func) std.debug.print("entry ", .{});
+        std.debug.print("func \"{s}\":\n", .{ident});
+
+        try debug.debugBytecode(
+            s.bytecode.items,
+            bytecode_offset,
+        );
+
+        std.debug.print("\n", .{});
     }
 
     if (is_main_func) {
@@ -662,6 +667,17 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
         },
         .infix_op => try s.genBinOp(scope, node, return_info),
         .prefix_op => try s.genUnOp(scope, return_info, expr),
+        .forever => try s.genFor(scope, return_info, null, node.data.node),
+        .for_cond => try s.genFor(
+            scope,
+            return_info,
+            node.data.node_and_node.@"0",
+            node.data.node_and_node.@"1",
+        ),
+        .for_cond_else,
+        .for_else,
+        .@"for",
+        => @panic("For with pre and post not implemented yet"),
         .int_literal => try s.genInt(node),
         .identifier => {
             const token = s.ast.tokens.get(node.main_token);
@@ -1048,4 +1064,36 @@ fn genIfElse(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node
     }
 
     return s.commonType(then_type, else_type);
+}
+
+fn genFor(
+    s: *Self,
+    scope: *Scope,
+    return_info: *const ReturnInfo,
+    maybe_cond: ?Node.Index,
+    body: Node.Index,
+) Error!Type.Ref {
+    const loop_lbl = s.bytecode.items.len;
+    var out_jump: ?Jump = null;
+
+    if (maybe_cond) |cond| {
+        const cond_type = try s.genExpr(scope, cond, return_info);
+        if (!s.typesEql(cond_type, .bool)) try s.emitError(
+            .{ .expected_type = .{
+                .expected = .bool,
+                .found = cond_type,
+            } },
+            s.ast.nodeSpan(cond),
+        );
+
+        out_jump = try s.emitPatchedJump(.jump_if_false);
+    }
+
+    _ = try s.genExpr(scope, body, return_info);
+
+    try s.emitJumpTo(.jump, loop_lbl);
+
+    if (out_jump) |jump| s.patchJump(jump);
+
+    return .void;
 }

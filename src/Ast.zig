@@ -110,6 +110,51 @@ pub const Node = struct {
         ///    node: condition
         ///    extra: IfElse
         if_else,
+        /// for {...}
+        /// for: a
+        ///
+        /// A for expression with no condition, loops forever until a break.
+        ///
+        /// main_token: `for`
+        /// data: node
+        forever,
+        /// for cond {...}
+        /// for cond: a
+        ///
+        /// A for expression with a condition
+        ///
+        /// main_token: `for`
+        /// data: node_and_node
+        ///    0: the condition
+        ///    1: the body
+        for_cond,
+        /// for cond {...} else {...}
+        ///
+        /// A for expression with a condition and else
+        ///
+        /// main_token: `for`
+        /// data: node_and_extra
+        ///    node: condition
+        ///    extra: ForCondElse
+        for_cond_else,
+        /// for pre; cond; post {...}
+        ///
+        /// A for expression with a pre and post statement
+        ///
+        /// main_token: `for`
+        /// data: node_and_extra
+        ///    node: condition
+        ///    extra: For
+        @"for",
+        /// for pre; cond; post {...} else {...}
+        ///
+        /// A for expression with a pre and post statement and else
+        ///
+        /// main_token: `for`
+        /// data: node_and_extra
+        ///    node: condition
+        ///    extra: ForElse
+        for_else,
     };
 
     pub const Data = union {
@@ -157,6 +202,28 @@ pub const Node = struct {
     pub const IfElse = struct {
         then_expr: Node.Index,
         else_expr: Node.Index,
+    };
+
+    pub const ForCondElse = struct {
+        body: Node.Index,
+        @"else": Node.Index,
+    };
+
+    pub const For = struct {
+        body: Node.Index,
+        /// a decl or an expr
+        pre: Node.Index,
+        /// an assignExpr
+        post: Node.Index,
+    };
+
+    pub const ForElse = struct {
+        body: Node.Index,
+        /// a decl or an expr
+        pre: Node.Index,
+        /// an assignExpr
+        post: Node.Index,
+        @"else": Node.Index,
     };
 };
 
