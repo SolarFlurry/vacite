@@ -416,12 +416,24 @@ fn emitVal(s: *Self, value: anytype) Error!void {
     try s.bytecode.appendSlice(s.gpa, std.mem.asBytes(&value));
 }
 
-fn emitIntFromToken(s: *Self, tok_i: TokenIndex) Error!void {
-    const token = s.ast.tokens.get(tok_i);
+fn emitIntInstrFromToken(s: *Self, instr: Opcode.Instr, tok_i: TokenIndex) Error!void {
+    const token_str = s.ast.tokenString(tok_i);
 
     // if the lexer correctly tokenises, then the string should be a valid integer (unless overflow)
-    const int = std.fmt.parseInt(u8, s.ast.source[token.loc.start..token.loc.end], 10) catch unreachable;
-    try s.emitVal(int);
+    const int = std.fmt.parseInt(i64, token_str, 10) catch unreachable;
+    if (std.math.cast(i8, int)) |i8_val| {
+        try s.emitOp(instr);
+        try s.emitVal(i8_val);
+    } else if (std.math.cast(i16, int)) |i16_val| {
+        try s.emitOpWithWidth(.width16, instr);
+        try s.emitVal(i16_val);
+    } else if (std.math.cast(i32, int)) |i32_val| {
+        try s.emitOpWithWidth(.width32, instr);
+        try s.emitVal(i32_val);
+    } else {
+        try s.emitOpWithWidth(.width64, instr);
+        try s.emitVal(int);
+    }
 }
 
 /// creates the Vm.Value.Func and pushes it to the constants array
@@ -779,8 +791,7 @@ fn genBinOp(s: *Self, scope: *Scope, node: Node, return_info: *const ReturnInfo)
         lhs_type = try s.genExpr(scope, node.data.node_and_node.@"0", return_info);
         rhs_type = .int;
 
-        try s.emitOp(imm_op);
-        try s.emitIntFromToken(rhs.main_token);
+        try s.emitIntInstrFromToken(imm_op, rhs.main_token);
     } else {
         rhs_type = try s.genExpr(scope, node.data.node_and_node.@"1", return_info);
         try s.emitOp(.store_to_reg);
@@ -847,8 +858,7 @@ fn genUnOp(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.I
 }
 
 fn genInt(s: *Self, node: Node) Error!Type.Ref {
-    try s.emitOp(.load_int_imm);
-    try s.emitIntFromToken(node.main_token);
+    try s.emitIntInstrFromToken(.load_int_imm, node.main_token);
 
     return .int;
 }
