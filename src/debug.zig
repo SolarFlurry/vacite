@@ -48,15 +48,22 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
 
     switch (node.kind) {
         .root => unreachable,
-        .infix_op => {
+        .infix_op, .assign_op => {
             try print(writer, " <y>'{s}'<0>:\n", .{s.tokenString(node.main_token)});
             try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
             try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
         },
+        .prefix_op => {
+            try print(writer, " <y>'{s}'<0>:\n", .{s.tokenString(node.main_token)});
+            try printNode(s, writer, node.data.node, indent + 1);
+        },
         .int_literal => {
-            const token = s.tokens.get(node.main_token);
-            const str = s.source[token.loc.start..token.loc.end];
+            const str = s.tokenString(node.main_token);
             try print(writer, " <r>{s}<0>\n", .{str});
+        },
+        .string_literal => {
+            const str = s.tokenString(node.main_token);
+            try print(writer, " <g>\"{s}\"<0>\n", .{str});
         },
         .var_decl => {
             const ident = s.tokens.get(node.main_token + 1);
@@ -75,6 +82,15 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
             try writer.writeAll(":\n");
             try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
             try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
+        },
+        .if_else => {
+            try writer.writeAll(":\n");
+
+            const if_else = s.extraData(node.data.node_and_extra.extra, Node.IfElse);
+
+            try printNode(s, writer, node.data.node_and_extra.node, indent + 1);
+            try printNode(s, writer, if_else.then_expr, indent + 1);
+            try printNode(s, writer, if_else.else_expr, indent + 1);
         },
         .block => {
             try writer.writeAll(":\n");
