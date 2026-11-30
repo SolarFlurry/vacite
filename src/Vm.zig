@@ -1,10 +1,10 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 
 pub const BytecodeArray = @import("Vm/BytecodeArray.zig");
 
 const Vm = @This();
-
 stack: std.ArrayList(usize),
 constants: []const *const anyopaque,
 acc: Value,
@@ -172,25 +172,28 @@ fn readInstr(s: *Vm) Opcode {
     return result;
 }
 
+/// currently only works for little endian
 fn readBytes(s: *Vm, comptime T: type, width: u8) T {
+    const raw = std.mem.readInt(u64, s.instrs[s.pc..][0..8], .native);
+
+    const byte_len = @as(usize, 1) << @intCast(width - 1);
+    s.pc += byte_len;
+
+    const bit_len: u6 = @as(u6, 8) << @intCast(width - 1);
+    const shift: u6 = @intCast(64 - @as(u7, bit_len));
+
     const type_info = @typeInfo(T);
-    const signedness = if (type_info == .int) type_info.int.signedness else .unsigned;
+    assert(type_info == .int);
+    const is_signed = (type_info.int.signedness == .signed);
 
-    switch (width) {
-        inline 1...4 => |w| {
-            const WorkingType = @Int(signedness, 1 << (w + 2));
-
-            const thing: WorkingType = std.mem.readInt(
-                WorkingType,
-                @ptrCast(s.instrs[s.pc .. s.pc + width]),
-                .native,
-            );
-
-            s.pc += 1 << (w - 1);
-
-            return thing;
-        },
-        else => unreachable,
+    if (is_signed) {
+        // double shift to sign extend
+        const shifted = @as(i64, @bitCast(raw << shift)) >> shift;
+        return @intCast(shifted);
+    } else {
+        // double shift to zero out unused bits
+        const shifted = (raw << shift) >> shift;
+        return @intCast(shifted);
     }
 }
 
