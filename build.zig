@@ -4,43 +4,53 @@ pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const strip = b.option(bool, "strip", "Strip the resultant Vacite binary");
+    const strip = b.option(bool, "strip", "Strip the resultant Vacite binary") orelse false;
+    const name = b.option([]const u8, "name", "The name of the binary") orelse "vacite";
 
-    const vacite_mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
+    const vacite_mod = b.addModule("vacite", .{
+        .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
-        .strip = strip orelse false,
+        .strip = strip,
     });
 
-    const vacite_exe = b.addExecutable(.{
+    const vacite_cli_mod = b.createModule(.{
+        .root_source_file = b.path("cli/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+    });
+
+    vacite_cli_mod.addImport("vacite", vacite_mod);
+
+    const vacite_cli_exe = b.addExecutable(.{
+        .name = name,
+        .root_module = vacite_cli_mod,
+    });
+
+    b.installArtifact(vacite_cli_exe);
+
+    const vacite_cli_run = b.addRunArtifact(vacite_cli_exe);
+
+    const vacite_cli_check = b.addExecutable(.{
         .name = "vacite",
-        .root_module = vacite_mod,
+        .root_module = vacite_cli_mod,
     });
 
-    b.installArtifact(vacite_exe);
-
-    const vacite_exe_run = b.addRunArtifact(vacite_exe);
-
-    const vacite_exe_check = b.addExecutable(.{
+    const vacite_cli_test_exe = b.addTest(.{
         .name = "vacite",
-        .root_module = vacite_mod,
+        .root_module = vacite_cli_mod,
     });
+    const vacite_cli_test = b.addRunArtifact(vacite_cli_test_exe);
 
-    const vacite_exe_tests_exe = b.addTest(.{
-        .name = "vacite",
-        .root_module = vacite_mod,
-    });
-    const vacite_exe_test = b.addRunArtifact(vacite_exe_tests_exe);
-
-    vacite_exe_run.addPassthruArgs();
+    vacite_cli_run.addPassthruArgs();
 
     const run_step = b.step("run", "Run the resulting binary");
-    run_step.dependOn(&vacite_exe_run.step);
+    run_step.dependOn(&vacite_cli_run.step);
 
     const check_step = b.step("check", "Check step for ZLS");
-    check_step.dependOn(&vacite_exe_check.step);
+    check_step.dependOn(&vacite_cli_check.step);
 
     const test_step = b.step("test", "Run all tests");
-    test_step.dependOn(&vacite_exe_test.step);
+    test_step.dependOn(&vacite_cli_test.step);
 }

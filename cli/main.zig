@@ -1,11 +1,14 @@
 const std = @import("std");
 
+const vacite = @import("vacite");
+
 const args_parser = @import("args_parser.zig");
-const Ast = @import("Ast.zig");
+const Ast = vacite.Ast;
+// TODO: move debug printing code out of library
 const debug = @import("debug.zig");
-const Diagnostics = @import("Diagnostics.zig");
-const print = @import("pretty_print.zig").print;
-const Vm = @import("Vm.zig");
+const Diagnostics = vacite.Diagnostics;
+const print = vacite.pretty_print.print;
+const Vm = vacite.Vm;
 const Opcode = Vm.Opcode;
 
 const DebugFlags = packed struct {
