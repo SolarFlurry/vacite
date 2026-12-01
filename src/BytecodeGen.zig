@@ -444,6 +444,7 @@ fn createBytecode(s: *Self, offset: usize) Error!usize {
 
     const result = s.constants.items.len;
     try s.constants.append(s.gpa, bytecode);
+
     return result;
 }
 
@@ -460,6 +461,9 @@ pub fn genBytecode(s: *Self) Error!void {
     for (s.ast.extraDataSlice(root_node.data.extra_range, Node.Index)) |node| {
         try s.genDecl(&container_scope.base, node);
     }
+
+    // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
+    _ = try s.bytecode.addManyAsSlice(s.gpa, 8);
 
     if (s.diagnositcs.diagnostics.len > 0) return error.GenError;
 }
