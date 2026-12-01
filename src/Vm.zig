@@ -179,8 +179,8 @@ fn readBytes(s: *Vm, comptime T: type, width: u8) T {
     const byte_len = @as(usize, 1) << @intCast(width - 1);
     s.pc += byte_len;
 
-    const bit_len: u6 = @as(u6, 8) << @intCast(width - 1);
-    const shift: u6 = @intCast(64 - @as(u7, bit_len));
+    const bit_len: u7 = @as(u7, 8) << @intCast(width - 1);
+    const shift: u6 = @intCast(64 - bit_len);
 
     const type_info = @typeInfo(T);
     assert(type_info == .int);
