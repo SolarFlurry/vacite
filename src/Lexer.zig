@@ -386,7 +386,7 @@ pub fn testTokenise(
     for (expected) |expected_tok| {
         const token = lexer.next();
 
-        try std.testing.expectEqualSlices(u8, expected_tok.@"1", src[token.loc.start..token.loc.end]);
+        try std.testing.expectEqualStrings(expected_tok.@"1", src[token.loc.start..token.loc.end]);
         try std.testing.expectEqual(token.tag, expected_tok.@"0");
     }
 
@@ -406,8 +406,9 @@ test "single ident" {
 test "keywords" {
     try testTokenise(
         \\let var func
-        \\return continue break
-        \\if then else while
+        \\return continue break yield
+        \\case if else do for
+        \\and or
     , &.{
         .{ .keyword_let, "let" },
         .{ .keyword_var, "var" },
@@ -415,10 +416,14 @@ test "keywords" {
         .{ .keyword_return, "return" },
         .{ .keyword_continue, "continue" },
         .{ .keyword_break, "break" },
+        .{ .keyword_yield, "yield" },
+        .{ .keyword_case, "case" },
         .{ .keyword_if, "if" },
-        .{ .keyword_then, "then" },
         .{ .keyword_else, "else" },
-        .{ .keyword_while, "while" },
+        .{ .keyword_do, "do" },
+        .{ .keyword_for, "for" },
+        .{ .keyword_and, "and" },
+        .{ .keyword_or, "or" },
     });
 }
 

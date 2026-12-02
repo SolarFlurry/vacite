@@ -37,11 +37,11 @@ pub fn build(b: *std.Build) !void {
         .root_module = vacite_cli_mod,
     });
 
-    const vacite_cli_test_exe = b.addTest(.{
+    const vacite_test_exe = b.addTest(.{
         .name = "vacite",
-        .root_module = vacite_cli_mod,
+        .root_module = vacite_mod,
     });
-    const vacite_cli_test = b.addRunArtifact(vacite_cli_test_exe);
+    const vacite_test = b.addRunArtifact(vacite_test_exe);
 
     vacite_cli_run.addPassthruArgs();
 
@@ -52,5 +52,5 @@ pub fn build(b: *std.Build) !void {
     check_step.dependOn(&vacite_cli_check.step);
 
     const test_step = b.step("test", "Run all tests");
-    test_step.dependOn(&vacite_cli_test.step);
+    test_step.dependOn(&vacite_test.step);
 }
