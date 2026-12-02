@@ -373,19 +373,19 @@ const Jump = struct {
 fn emitJumpTo(s: *Self, op: Opcode.Instr, loc: usize) Error!void {
     const current: i64 = @intCast(s.bytecode.items.len);
     const to_idx: i64 = @intCast(loc);
-    const relative: i32 = @intCast(to_idx - current);
+    const relative: i16 = @intCast(to_idx - current);
 
-    try s.emitOpWithWidth(.width32, op);
+    try s.emitOpWithWidth(.width16, op);
     try s.emitVal(relative);
 }
 
 fn emitPatchedJump(s: *Self, op: Opcode.Instr) Error!Jump {
     const current_idx = s.bytecode.items.len;
 
-    try s.emitOpWithWidth(.width32, op);
+    try s.emitOpWithWidth(.width16, op);
 
     const patch_idx = s.bytecode.items.len;
-    _ = try s.bytecode.addManyAsArray(s.gpa, 4);
+    _ = try s.bytecode.addManyAsArray(s.gpa, 2);
 
     return .{
         .patch_idx = @intCast(patch_idx),
@@ -396,9 +396,9 @@ fn emitPatchedJump(s: *Self, op: Opcode.Instr) Error!Jump {
 fn patchJump(s: *Self, jump: Jump) void {
     const current: i64 = @intCast(s.bytecode.items.len);
     const jump_instr: i64 = @intCast(jump.instr_idx);
-    const relative: i32 = @intCast(current - jump_instr);
+    const relative: i16 = @intCast(current - jump_instr);
 
-    @memcpy(s.bytecode.items[jump.patch_idx .. jump.patch_idx + 4], std.mem.asBytes(&relative));
+    @memcpy(s.bytecode.items[jump.patch_idx .. jump.patch_idx + 2], std.mem.asBytes(&relative));
 }
 
 fn allocReg(s: *Self) u8 {
