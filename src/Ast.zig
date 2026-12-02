@@ -137,7 +137,7 @@ pub const Node = struct {
         ///    node: condition
         ///    extra: ForCondElse
         for_cond_else,
-        /// for pre; cond; post {...}
+        /// for cond; post {...} else {...}
         ///
         /// A for expression with a pre and post statement
         ///
@@ -146,15 +146,6 @@ pub const Node = struct {
         ///    node: condition
         ///    extra: For
         @"for",
-        /// for pre; cond; post {...} else {...}
-        ///
-        /// A for expression with a pre and post statement and else
-        ///
-        /// main_token: `for`
-        /// data: node_and_extra
-        ///    node: condition
-        ///    extra: ForElse
-        for_else,
     };
 
     pub const Data = union {
@@ -211,19 +202,9 @@ pub const Node = struct {
 
     pub const For = struct {
         body: Node.Index,
-        /// a decl or an expr
-        pre: Node.Index,
         /// an assignExpr
         post: Node.Index,
-    };
-
-    pub const ForElse = struct {
-        body: Node.Index,
-        /// a decl or an expr
-        pre: Node.Index,
-        /// an assignExpr
-        post: Node.Index,
-        @"else": Node.Index,
+        @"else": Node.OptionalIndex,
     };
 };
 

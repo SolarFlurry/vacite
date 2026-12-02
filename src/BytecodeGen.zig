@@ -666,17 +666,26 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
         },
         .infix_op => try s.genBinOp(scope, node, return_info),
         .prefix_op => try s.genUnOp(scope, return_info, expr),
-        .forever => try s.genFor(scope, return_info, null, node.data.node),
+        .forever => try s.genFor(scope, return_info, .none, node.data.node, .none),
         .for_cond => try s.genFor(
             scope,
             return_info,
-            node.data.node_and_node.@"0",
+            node.data.node_and_node.@"0".toOptional(),
             node.data.node_and_node.@"1",
+            .none,
         ),
+        .@"for" => blk: {
+            const for_data = s.ast.extraData(node.data.node_and_extra.extra, Node.For);
+            break :blk try s.genFor(
+                scope,
+                return_info,
+                node.data.node_and_extra.node.toOptional(),
+                for_data.body,
+                for_data.@"else",
+            );
+        },
         .for_cond_else,
-        .for_else,
-        .@"for",
-        => @panic("For with pre and post not implemented yet"),
+        => @panic("For with else not implemented yet"),
         .int_literal => try s.genInt(node),
         .identifier => {
             const token = s.ast.tokens.get(node.main_token);
@@ -897,7 +906,6 @@ fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Re
         .for_cond,
         .for_cond_else,
         .@"for",
-        .for_else,
         .@"return",
         .assign_op,
         .block,
@@ -949,8 +957,8 @@ fn genAssignment(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: 
     const assignment = s.ast.getNode(node);
     const lvalue, const rvalue = assignment.data.node_and_node;
 
-    const lvalue_type, const lvalue_reg = try s.genLvalExpr(scope, lvalue);
     const rvalue_type = try s.genExpr(scope, rvalue, return_info);
+    const lvalue_type, const lvalue_reg = try s.genLvalExpr(scope, lvalue);
 
     if (!s.typesEql(lvalue_type, rvalue_type)) {
         try s.emitError(
@@ -960,8 +968,19 @@ fn genAssignment(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: 
         return;
     }
 
-    try s.emitOp(.store_to_reg);
-    try s.emitVal(lvalue_reg);
+    switch (s.ast.tokenTag(assignment.main_token)) {
+        .equal => {
+            try s.emitOp(.store_to_reg);
+            try s.emitVal(lvalue_reg);
+        },
+        .plus_equal,
+        .minus_equal,
+        .asterisk_equal,
+        .slash_equal,
+        => @panic("+=, -=, *= and /= not implemented yet"),
+
+        else => unreachable,
+    }
 }
 
 fn genReturn(s: *Self, scope: *Scope, node: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
@@ -1067,13 +1086,14 @@ fn genFor(
     s: *Self,
     scope: *Scope,
     return_info: *const ReturnInfo,
-    maybe_cond: ?Node.Index,
+    maybe_cond: Node.OptionalIndex,
     body: Node.Index,
+    maybe_post: Node.OptionalIndex,
 ) Error!Type.Ref {
     const loop_lbl = s.bytecode.items.len;
     var out_jump: ?Jump = null;
 
-    if (maybe_cond) |cond| {
+    if (maybe_cond.toOptional()) |cond| {
         const cond_type = try s.genExpr(scope, cond, return_info);
         if (!s.typesEql(cond_type, .bool)) try s.emitError(
             .{ .expected_type = .{
@@ -1082,11 +1102,13 @@ fn genFor(
             } },
             s.ast.nodeSpan(cond),
         );
-
-        out_jump = try s.emitPatchedJump(.jump_if_false);
     }
 
+    out_jump = try s.emitPatchedJump(.jump_if_false);
+
     _ = try s.genExpr(scope, body, return_info);
+
+    if (maybe_post.toOptional()) |post| _ = try s.genAssignment(scope, return_info, post);
 
     try s.emitJumpTo(.jump, loop_lbl);
 

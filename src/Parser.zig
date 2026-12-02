@@ -144,6 +144,7 @@ fn addExtra(p: *Parser, value: anytype) Allocator.Error!ExtraIndex {
     const extra: u32 = switch (@TypeOf(value)) {
         ExtraIndex,
         Node.Index,
+        Node.OptionalIndex,
         => @backingInt(value),
         TokenIndex,
         => value,
@@ -572,10 +573,36 @@ fn parseForExpr(p: *Parser) Error!Node.Index {
 
     // TODO: parse the `for pre; cond; post {}` form
     const cond = try p.expectExpr();
+
+    const maybe_post_expr: ?Node.Index =
+        if (p.eatToken(.semicolon)) |_|
+            try p.expectAssignExpr()
+        else
+            null;
+
     const body = try p.parseControlBody();
 
-    if (p.eatToken(.keyword_else)) |_| {
-        const else_expr = try p.parseControlBody();
+    const maybe_else_body: ?Node.Index = if (p.eatToken(.keyword_else)) |_|
+        try p.parseControlBody()
+    else
+        null;
+
+    if (maybe_post_expr) |post_expr| {
+        return p.addNode(.{
+            .main_token = for_token,
+            .kind = .@"for",
+            .data = .{ .node_and_extra = .{
+                .node = cond,
+                .extra = try p.addExtraStruct(Node.For{
+                    .body = body,
+                    .post = post_expr,
+                    .@"else" = .fromOptional(maybe_post_expr),
+                }),
+            } },
+        });
+    }
+
+    if (maybe_else_body) |else_body| {
         return p.addNode(.{
             .main_token = for_token,
             .kind = .for_cond_else,
@@ -583,7 +610,7 @@ fn parseForExpr(p: *Parser) Error!Node.Index {
                 .node = cond,
                 .extra = try p.addExtraStruct(Node.ForCondElse{
                     .body = body,
-                    .@"else" = else_expr,
+                    .@"else" = else_body,
                 }),
             } },
         });
