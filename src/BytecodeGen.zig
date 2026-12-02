@@ -52,17 +52,19 @@ pub const Symbol = struct {
     value: Value,
     type: Type.Ref,
     is_mutable: bool,
+    decl_node: Node.OptionalIndex,
 
-    pub fn init(ref: Type.Ref, value: Value) Symbol {
+    pub fn init(ref: Type.Ref, value: Value, decl_node: Node.OptionalIndex) Symbol {
         return .{
             .is_mutable = false,
             .value = value,
             .type = ref,
+            .decl_node = decl_node,
         };
     }
 
     pub fn atomicType(ref: Type.Ref) Symbol {
-        return .init(.type, .{ .type = ref });
+        return .init(.type, .{ .type = ref }, .none);
     }
 
     pub const Value = union(enum) {
@@ -145,8 +147,8 @@ pub const Scope = struct {
         .{ "str", Symbol.atomicType(.str) },
         .{ "type", Symbol.atomicType(.type) },
         .{ "void", Symbol.atomicType(.void) },
-        .{ "true", Symbol.init(.bool, .{ .instr = .load_true }) },
-        .{ "false", Symbol.init(.bool, .{ .instr = .load_false }) },
+        .{ "true", Symbol.init(.bool, .{ .instr = .load_true }, .none) },
+        .{ "false", Symbol.init(.bool, .{ .instr = .load_false }, .none) },
     });
 
     /// used for local var declarations as well as
@@ -166,8 +168,8 @@ pub const Scope = struct {
 
         base: Scope = .{ .kind = .container },
         parent: *Scope,
-        /// an array of identifiers mapping to symbols
-        decls: std.MultiArrayList(struct { []const u8, Symbol }),
+        /// identifiers mapping to symbols
+        decls: std.StringHashMapUnmanaged(Symbol),
     };
 
     pub const Root = struct {
@@ -207,12 +209,7 @@ pub const Scope = struct {
                 },
                 .container => {
                     const container = scope.cast(Container);
-                    for (0..container.decls.len) |i| {
-                        const item_ident = container.decls.items(.@"0")[i];
-                        if (std.mem.eql(u8, ident, item_ident)) {
-                            return container.decls.items(.@"1")[i];
-                        }
-                    }
+                    return container.decls.get(ident);
                 },
             }
 
@@ -458,6 +455,12 @@ pub fn genBytecode(s: *Self) Error!void {
     };
     defer container_scope.decls.deinit(s.gpa);
 
+    const num_of_decls = @backingInt(root_node.data.extra_range.end) - @backingInt(root_node.data.extra_range.start);
+    try container_scope.decls.ensureTotalCapacity(s.gpa, num_of_decls);
+    // lock pointers as we have allocated enough space for all decls
+    container_scope.decls.lockPointers();
+    defer container_scope.decls.unlockPointers();
+
     for (s.ast.extraDataSlice(root_node.data.extra_range, Node.Index)) |node| {
         try s.genDecl(&container_scope.base, node);
     }
@@ -525,16 +528,24 @@ fn genFuncDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
 
     assert(scope.kind == .container);
     const container = scope.cast(Scope.Container);
-    try container.decls.append(s.gpa, .{
-        s.ast.tokenString(decl_node.main_token + 1),
-        .{
-            .is_mutable = false,
-            .value = .{ .constant = constant },
-            .type = try s.addType(.{
-                .func = .{ .return_type = return_type },
-            }),
-        },
-    });
+    const slot = container.decls.getOrPutAssumeCapacity(s.ast.tokenString(decl_node.main_token + 1));
+    if (slot.found_existing) {
+        return s.emitError(.{
+            .name_defined_multiple_times = .{
+                .name_tok = decl_node.main_token + 1,
+                .prev_def = slot.value_ptr.decl_node,
+            },
+        }, s.ast.tokenSpan(decl_node.main_token + 1));
+    }
+
+    slot.value_ptr.* = .{
+        .is_mutable = false,
+        .value = .{ .constant = constant },
+        .decl_node = decl.toOptional(),
+        .type = try s.addType(.{
+            .func = .{ .return_type = return_type },
+        }),
+    };
 }
 
 fn genVarDecl(s: *Self, scope: *Scope, decl: Node.Index, return_info: *const ReturnInfo) Error!*Scope {
@@ -572,6 +583,7 @@ fn genVarDecl(s: *Self, scope: *Scope, decl: Node.Index, return_info: *const Ret
             .is_mutable = s.ast.tokenTag(node.main_token) == .keyword_var,
             .type = var_type,
             .value = .{ .reg = var_reg },
+            .decl_node = decl.toOptional(),
         },
     });
 }

@@ -102,6 +102,10 @@ pub const Diagnostic = struct {
         expected_fn_type: struct {
             found: Type.Ref,
         },
+        name_defined_multiple_times: struct {
+            name_tok: TokenIndex,
+            prev_def: Node.OptionalIndex,
+        },
     };
 
     pub fn write(
@@ -226,6 +230,22 @@ pub const Diagnostic = struct {
 
                 labels.appendAssumeCapacity(.{
                     .message = try printA(arena, "Value has type <r>{s}<0>", .{found_string}),
+                    .span = s.span,
+                });
+            },
+            .name_defined_multiple_times => |d| {
+                const ident = ast.tokenString(d.name_tok);
+
+                try print(writer, "Name <r>`{s}`<0> defined multiple times\n", .{ident});
+
+                if (d.prev_def.toOptional()) |prev_def| {
+                    labels.appendAssumeCapacity(.{
+                        .message = "First defined here",
+                        .span = ast.nodeSpan(prev_def),
+                    });
+                }
+                labels.appendAssumeCapacity(.{
+                    .message = "Defined here again",
                     .span = s.span,
                 });
             },
