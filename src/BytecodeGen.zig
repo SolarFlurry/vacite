@@ -350,13 +350,22 @@ fn addScope(s: *Self, comptime T: type, scope: T) Allocator.Error!*Scope {
     return &scope_ptr.base;
 }
 
+/// accounts for the padding of the operand
 fn emitOpWithWidth(s: *Self, width: Opcode, op: Opcode.Instr) Error!void {
+    const required_len = std.mem.alignForward(usize, s.bytecode.items.len + 2, 8);
+    const required_padding = required_len - s.bytecode.items.len - 2;
+
+    try s.bytecode.ensureTotalCapacity(s.gpa, required_padding + 2);
+
+    const padding = s.bytecode.addManyAsSliceAssumeCapacity(required_padding);
+    @memset(padding, @backingInt(Opcode.no_op));
+
     s.last_emitted = .{
         .instr = op,
         .idx = @intCast(s.bytecode.items.len),
     };
-    try s.bytecode.append(s.gpa, @backingInt(width));
-    try s.bytecode.append(s.gpa, @backingInt(op));
+    s.bytecode.appendAssumeCapacity(@backingInt(width));
+    s.bytecode.appendAssumeCapacity(@backingInt(op));
 }
 
 fn emitOp(s: *Self, op: Opcode.Instr) Error!void {
@@ -373,18 +382,18 @@ const Jump = struct {
 };
 
 fn emitJumpTo(s: *Self, op: Opcode.Instr, loc: usize) Error!void {
-    const current: i64 = @intCast(s.bytecode.items.len);
+    try s.emitOpWithWidth(.width16, op);
+
+    const current: i64 = @intCast(s.bytecode.items.len - 2);
     const to_idx: i64 = @intCast(loc);
     const relative: i16 = @intCast(to_idx - current);
 
-    try s.emitOpWithWidth(.width16, op);
     try s.emitVal(relative);
 }
 
 fn emitPatchedJump(s: *Self, op: Opcode.Instr) Error!Jump {
-    const current_idx = s.bytecode.items.len;
-
     try s.emitOpWithWidth(.width16, op);
+    const current_idx = s.bytecode.items.len - 2;
 
     const patch_idx = s.bytecode.items.len;
     _ = try s.bytecode.addManyAsArray(s.gpa, 2);

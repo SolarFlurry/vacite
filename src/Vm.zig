@@ -11,7 +11,7 @@ acc: Value,
 arena: std.heap.ArenaAllocator,
 gpa: Allocator,
 /// instructions
-instrs: []const u8,
+instrs: []align(8) const u8,
 /// program counter
 pc: usize,
 /// frame pointer
@@ -50,6 +50,8 @@ pub const StackFrameHeader = struct {
 
 pub const Opcode = enum(u8) {
     // instrs
+    no_op,
+
     load_int_imm,
     load_constant,
     load_true,
@@ -201,6 +203,11 @@ pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!voi
     while (true) {
         const start_pc = s.pc;
         const opcode = s.readInstr();
+
+        if (opcode == .no_op) {
+            pc += 1;
+            continue;
+        }
 
         const width: u8 = switch (opcode) {
             .width16 => 2,

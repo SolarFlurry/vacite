@@ -14,11 +14,29 @@ pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
     const writer = &debug_writer.file_writer.interface;
 
     var i: usize = instrs_offset;
+    var was_last_noop = false;
 
     while (i < s.len) {
+        var opcode: Opcode = @fromBackingInt(@intCast(s[i]));
+
+        if (opcode == .no_op) {
+            if (!was_last_noop) {
+                try writer.print("{d: >4} | ", .{i});
+                was_last_noop = true;
+            }
+
+            try writer.print("{x:0>2} ", .{@backingInt(opcode)});
+            i += 1;
+            continue;
+        }
+
+        if (was_last_noop) {
+            try writer.writeByte('\n');
+            was_last_noop = false;
+        }
+
         try writer.print("{d: >4} | ", .{i});
 
-        var opcode: Opcode = @fromBackingInt(@intCast(s[i]));
         const width: u8 = switch (opcode) {
             .width16 => 2,
             .width32 => 3,
@@ -28,6 +46,7 @@ pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
 
         if (width > 1) {
             i += 1;
+            try writer.print("{x:0>2} ", .{@backingInt(opcode)});
             opcode = @fromBackingInt(@intCast(s[i]));
         }
 
@@ -37,13 +56,14 @@ pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
         for (0..instr_length) |byte_offset| {
             try writer.print("{x:0>2} ", .{s[i + byte_offset]});
         }
-        try writer.splatBytesAll("   ", 10 - instr_length);
+        try writer.splatBytesAll("   ", 11 - instr_length - @as(usize, (if (width > 1) 1 else 0)));
 
         switch (width) {
             inline 1...4 => |w| {
                 try writer.writeAll(.{ "", "w16_", "w32_", "w64_" }[w - 1]);
 
                 switch (instr) {
+                    .no_op => unreachable,
                     .load_true => try writer.print("ldtr : acc = true", .{}),
                     .load_false => try writer.print("ldfs : acc = false", .{}),
                     .load_int_imm => try writer.print("ldia : acc = {d}", .{readUint(s, i + 1, w)}),
@@ -83,6 +103,7 @@ pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
 
 fn getInstrLength(instr: Opcode.Instr, width: u8) usize {
     switch (instr) {
+        .no_op,
         .str_write,
         .func_return,
         .call,

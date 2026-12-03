@@ -370,7 +370,13 @@ pub fn genBytecode(
         .constants = try bytecode_gen.constants.toOwnedSlice(gpa),
         .gpa = gpa,
         .stack = .empty,
-        .instrs = try bytecode_gen.bytecode.toOwnedSlice(gpa),
+        .instrs = instrs: {
+            // duplicate the bytecode aligned to 8 bytes and frees the old
+            const new_memory = try gpa.alignedAlloc(u8, .@"8", bytecode_gen.bytecode.items.len);
+            @memcpy(new_memory, bytecode_gen.bytecode.items);
+            bytecode_gen.bytecode.clearAndFree(gpa);
+            break :instrs new_memory;
+        },
         .fp = 0,
         .pc = 0,
         .acc = undefined,
