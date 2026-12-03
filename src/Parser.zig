@@ -75,8 +75,6 @@ pub fn parseRoot(p: *Parser) Error!void {
 
     const decls = try p.parseContainerMembers();
     p.nodes.items(.data)[0] = .{ .extra_range = decls };
-
-    // try p.parseContainerMembers();
 }
 
 fn nextToken(p: *Parser) TokenIndex {
@@ -106,6 +104,16 @@ fn expectToken(p: *Parser, expected: Lexer.Token.Tag) Error!TokenIndex {
 fn eatToken(p: *Parser, expected: Token.Tag) ?TokenIndex {
     if (p.tokenTag(p.tok_i) != expected) return null;
     return p.nextToken();
+}
+
+fn expectClosingToken(p: *Parser, closing: Token.Tag, prev: TokenIndex) Error!TokenIndex {
+    return p.eatToken(closing) orelse return p.failError(
+        .{ .expected_closing = .{
+            .expected = closing,
+            .prev = prev,
+        } },
+        p.tokenSpan(p.tok_i),
+    );
 }
 
 fn addNode(p: *Parser, elem: Ast.Node) Allocator.Error!Node.Index {
@@ -454,12 +462,10 @@ fn parsePrimaryTypeExpr(p: *Parser) Error!?Node.Index {
                 .{ .expected_expr = p.tokenTag(p.tok_i) },
                 p.tokenSpan(p.tok_i),
             );
-            _ = p.eatToken(.r_paren) orelse return p.failError(.{ .expected_closing = .{
-                .expected = .r_paren,
-                .prev = l_paren_tok,
-            } }, p.tokenSpan(p.tok_i));
+            _ = try p.expectClosingToken(.r_paren, l_paren_tok);
             return expr;
         },
+        .l_brace => return try p.parseLBraceType(),
         .keyword_if => return try p.parseIfExpr(),
         .keyword_for => return try p.parseForExpr(),
         else => return null,
@@ -469,6 +475,25 @@ fn parsePrimaryTypeExpr(p: *Parser) Error!?Node.Index {
         .main_token = p.nextToken(),
         .kind = node_kind,
         .data = undefined,
+    });
+}
+
+/// parse a type that starts with the `{` token, could be a struct, tuple or union
+/// type.
+/// TODO: currently only expects a struct type with no fields
+fn parseLBraceType(p: *Parser) Error!Node.Index {
+    const lbrace_token = p.eatToken(.l_brace) orelse unreachable;
+
+    const container = try p.reserveNode();
+
+    const decls = try p.parseContainerMembers();
+    _ = try p.expectClosingToken(.r_brace, lbrace_token);
+
+    p.nodes.items(.data)[0] = .{ .extra_range = decls };
+    return p.setNode(container, .{
+        .main_token = lbrace_token,
+        .kind = .struct_type,
+        .data = .{ .extra_range = decls },
     });
 }
 

@@ -146,6 +146,14 @@ pub const Node = struct {
         ///    node: condition
         ///    extra: For
         @"for",
+        /// { ... }
+        ///
+        /// A struct type expression which contains a list of declarations
+        ///
+        /// main_token: `{`
+        /// data: extra_range
+        ///    points to the declarations
+        struct_type,
     };
 
     pub const Data = union {

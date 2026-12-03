@@ -116,6 +116,13 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
             try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
             try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
         },
+        .struct_type => {
+            try print(writer, ":\n", .{});
+            const decls = s.extraDataSlice(node.data.extra_range, Node.Index);
+            for (decls) |decl| {
+                try printNode(s, writer, decl, indent + 1);
+            }
+        },
         else => try writer.writeByte('\n'),
     }
 }

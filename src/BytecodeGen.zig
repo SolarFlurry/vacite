@@ -694,6 +694,7 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
         },
         .for_cond_else,
         => @panic("For with else not implemented yet"),
+        .struct_type => @panic("Struct type not implemented yet"),
         .int_literal => try s.genInt(node),
         .identifier => {
             const token = s.ast.tokens.get(node.main_token);
@@ -922,6 +923,7 @@ fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Re
         .infix_op,
         .prefix_op,
         .string_literal,
+        .struct_type,
         => {
             try s.emitError(
                 .{ .direct_msg = "Invalid left-hand side of assignment" },
