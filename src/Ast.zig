@@ -376,6 +376,11 @@ pub fn genBytecode(
         .acc = undefined,
     };
 
+    errdefer {
+        gpa.free(vm.constants);
+        gpa.free(vm.instrs);
+    }
+
     const bytecode_ptr: [*]const u8 = @ptrCast(vm.constants[
         bytecode_gen.entry_fn orelse {
             try diagnostics.add(.{ .level = .@"error", .data = .no_main_func, .span = .{ .start = 0, .end = 0 } });
