@@ -27,6 +27,7 @@ constants_arena: Allocator,
 constants: std.ArrayList(*const anyopaque),
 /// the index into `constants` of the entry point function
 entry_fn: ?usize,
+top_scope: Scope.Container,
 /// the in progress bytecode emitted
 bytecode: std.ArrayList(u8),
 /// the types constructed
@@ -265,6 +266,7 @@ pub fn init(
         .constants = .empty,
         .constants_arena = constants_arena,
         .scope_arena = scope_arena,
+        .top_scope = undefined,
         .ast = ast,
         .diagnositcs = diagnostics,
         .should_print_bytecode = should_print_bytecode,
@@ -467,6 +469,12 @@ pub fn genBytecode(s: *Self) Error!void {
 
     // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
     _ = try s.bytecode.addManyAsSlice(s.gpa, 8);
+
+    s.top_scope = .{
+        .decls = try container_scope.decls.clone(s.scope_arena),
+        // TODO: make accessing the parent of a top level scope safer
+        .parent = undefined,
+    };
 
     if (s.diagnositcs.diagnostics.len > 0) return error.GenError;
 }
