@@ -108,13 +108,24 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
             try print(writer, " `{s}`\n", .{s.source[ident.loc.start..ident.loc.end]});
         },
         .forever => {
-            try print(writer, "\n", .{});
+            try print(writer, ":\n", .{});
             try printNode(s, writer, node.data.node, indent + 1);
         },
         .for_cond => {
-            try print(writer, "\n", .{});
+            try print(writer, ":\n", .{});
             try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
             try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
+        },
+        .@"for" => {
+            const for_data = s.extraData(node.data.node_and_extra.extra, Node.For);
+
+            try print(writer, ":\n", .{});
+            try printNode(s, writer, node.data.node_and_extra.node, indent + 1);
+            try printNode(s, writer, for_data.body, indent + 1);
+            try printNode(s, writer, for_data.post, indent + 1);
+            if (for_data.@"else".toOptional()) |else_expr| {
+                try printNode(s, writer, else_expr, indent + 1);
+            }
         },
         .struct_type => {
             try print(writer, ":\n", .{});
