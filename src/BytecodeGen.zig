@@ -27,13 +27,12 @@ constants_arena: Allocator,
 constants: std.ArrayList(*const anyopaque),
 /// the index into `constants` of the entry point function
 entry_fn: ?usize,
-top_scope: Scope.Container,
 /// the in progress bytecode emitted
 bytecode: std.ArrayList(u8),
 /// the types constructed
 types: std.MultiArrayList(Type),
-/// extra data associated with types
-types_data: std.ArrayList(u32),
+/// an array of all the namespaces generated during this phase
+namespaces: std.ArrayList(Namespace),
 allocated_regs: u8,
 stack_size: u8,
 should_print_bytecode: bool,
@@ -129,6 +128,20 @@ pub const Type = union(enum(u8)) {
     };
 };
 
+pub const Namespace = struct {
+    decls: std.StringHashMapUnmanaged(Symbol),
+
+    pub const Index = enum(u32) {
+        top,
+        _,
+
+        pub fn addSymbol(s: Index, bgen: *Self, name: []const u8, symbol: Symbol) Allocator.Error!void {
+            const namespace = bgen.getNamespace(s);
+            try namespace.decls.put(bgen.gpa, name, symbol);
+        }
+    };
+};
+
 pub const Scope = struct {
     kind: Kind,
 
@@ -169,8 +182,8 @@ pub const Scope = struct {
 
         base: Scope = .{ .kind = .container },
         parent: *Scope,
-        /// identifiers mapping to symbols
-        decls: std.StringHashMapUnmanaged(Symbol),
+        /// the index of the namespace in `@This().namespaces`
+        namespace: Namespace.Index,
     };
 
     pub const Root = struct {
@@ -192,7 +205,7 @@ pub const Scope = struct {
         };
     }
 
-    pub fn getSymbol(base: *Scope, ident: []const u8) ?Symbol {
+    pub fn getSymbol(base: *Scope, bgen: *const Self, ident: []const u8) ?Symbol {
         var maybe_scope: ?*Scope = base;
 
         if (builtins.get(ident)) |symbol| {
@@ -210,7 +223,8 @@ pub const Scope = struct {
                 },
                 .container => {
                     const container = scope.cast(Container);
-                    return container.decls.get(ident);
+                    // constcast as we are returning an immutable value and never mutating it in between
+                    return @constCast(bgen).getNamespace(container.namespace).decls.get(ident);
                 },
             }
 
@@ -247,6 +261,16 @@ fn addExtra(s: *Self, value: anytype) Allocator.Error!ExtraIndex {
     return @fromBackingInt(@intCast(s.extra_data.items.len - 1));
 }
 
+fn addNamespace(s: *Self, namespace: Namespace) Allocator.Error!Namespace.Index {
+    const result = s.namespaces.items.len;
+    try s.namespaces.append(s.gpa, namespace);
+    return @fromBackingInt(@intCast(result));
+}
+
+fn getNamespace(s: *Self, idx: Namespace.Index) *Namespace {
+    return &s.namespaces.items[@backingInt(idx)];
+}
+
 pub fn init(
     ast: *const Ast,
     gpa: Allocator,
@@ -261,16 +285,22 @@ pub fn init(
         .allocated_regs = 0,
         .bytecode = .empty,
         .types = .empty,
-        .types_data = .empty,
+        .namespaces = .empty,
         .gpa = gpa,
         .constants = .empty,
         .constants_arena = constants_arena,
         .scope_arena = scope_arena,
-        .top_scope = undefined,
         .ast = ast,
         .diagnositcs = diagnostics,
         .should_print_bytecode = should_print_bytecode,
     };
+}
+
+pub fn deinitNamespaces(s: *Self) void {
+    for (s.namespaces.items) |*namespace| {
+        namespace.decls.deinit(s.gpa);
+    }
+    s.namespaces.deinit(s.gpa);
 }
 
 const ReturnInfo = struct {
@@ -450,18 +480,24 @@ fn createBytecode(s: *Self, offset: usize) Error!usize {
 pub fn genBytecode(s: *Self) Error!void {
     const root_node = s.ast.getNode(.root);
 
+    const namespace = try s.addNamespace(.{
+        .decls = .empty,
+    });
+
+    const decls = &s.getNamespace(namespace).decls;
+
     var root_scope: Scope.Root = .{};
     var container_scope: Scope.Container = .{
         .parent = &root_scope.base,
-        .decls = .empty,
+        .namespace = namespace,
     };
-    defer container_scope.decls.deinit(s.gpa);
 
     const num_of_decls = @backingInt(root_node.data.extra_range.end) - @backingInt(root_node.data.extra_range.start);
-    try container_scope.decls.ensureTotalCapacity(s.gpa, num_of_decls);
+    try decls.ensureTotalCapacity(s.gpa, num_of_decls);
+
     // lock pointers as we have allocated enough space for all decls
-    container_scope.decls.lockPointers();
-    defer container_scope.decls.unlockPointers();
+    decls.lockPointers();
+    defer decls.unlockPointers();
 
     for (s.ast.extraDataSlice(root_node.data.extra_range, Node.Index)) |node| {
         try s.genDecl(&container_scope.base, node);
@@ -469,12 +505,6 @@ pub fn genBytecode(s: *Self) Error!void {
 
     // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
     _ = try s.bytecode.addManyAsSlice(s.gpa, 8);
-
-    s.top_scope = .{
-        .decls = try container_scope.decls.clone(s.scope_arena),
-        // TODO: make accessing the parent of a top level scope safer
-        .parent = undefined,
-    };
 
     if (s.diagnositcs.diagnostics.len > 0) return error.GenError;
 }
@@ -536,7 +566,10 @@ fn genFuncDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
 
     assert(scope.kind == .container);
     const container = scope.cast(Scope.Container);
-    const slot = container.decls.getOrPutAssumeCapacity(s.ast.tokenString(decl_node.main_token + 1));
+    const slot = s.getNamespace(container.namespace)
+        .decls
+        .getOrPutAssumeCapacity(s.ast.tokenString(decl_node.main_token + 1));
+
     if (slot.found_existing) {
         return s.emitError(.{
             .name_defined_multiple_times = .{
@@ -636,7 +669,7 @@ fn genTypeExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!Type.Ref {
         .identifier => {
             const token_name = s.ast.tokenString(node.main_token);
 
-            const symbol = scope.getSymbol(token_name) orelse {
+            const symbol = scope.getSymbol(s, token_name) orelse {
                 try s.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
                     s.ast.tokenSpan(node.main_token),
@@ -700,7 +733,7 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
             const token = s.ast.tokens.get(node.main_token);
             const name = s.ast.source[token.loc.start..token.loc.end];
 
-            const symbol = scope.getSymbol(name) orelse {
+            const symbol = scope.getSymbol(s, name) orelse {
                 try s.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
                     s.ast.tokenSpan(node.main_token),
@@ -934,7 +967,7 @@ fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Re
 
         .identifier => {
             const ident = s.ast.tokenString(lvalue.main_token);
-            const symbol = scope.getSymbol(ident) orelse {
+            const symbol = scope.getSymbol(s, ident) orelse {
                 try s.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
                     s.ast.nodeSpan(node),

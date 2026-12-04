@@ -359,6 +359,7 @@ pub fn genBytecode(
         bytecode_gen.types.deinit(gpa);
         bytecode_gen.bytecode.deinit(gpa);
         bytecode_gen.constants.deinit(gpa);
+        bytecode_gen.deinitNamespaces();
     }
 
     bytecode_gen.genBytecode() catch |err| {
