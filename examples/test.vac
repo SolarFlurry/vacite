@@ -1,6 +1,8 @@
+let one = 1;
+
 func run() int {
     var foo = 1 + 1;
-    foo = 1 + 2 * 3;
+    foo = one + 2 * 3;
     return foo - 4 / 5 + 6;
 }
 

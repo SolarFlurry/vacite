@@ -48,6 +48,35 @@ diagnositcs: *Diagnostics,
 
 pub const ExtraIndex = enum(u32) { _ };
 
+pub const SizedInt = union(enum) {
+    i8: i8,
+    i16: i16,
+    i32: i32,
+    i64: i64,
+
+    pub fn fromTok(bgen: *const Self, tok_i: TokenIndex) SizedInt {
+        const token_str = bgen.ast.tokenString(tok_i);
+
+        // if the lexer correctly tokenises, then the string should be a valid integer (unless overflow)
+        const int = std.fmt.parseInt(i64, token_str, 10) catch unreachable;
+        return if (std.math.cast(i8, int)) |i8_val| .{
+            .i8 = i8_val,
+        } else if (std.math.cast(i16, int)) |i16_val| .{
+            .i16 = i16_val,
+        } else if (std.math.cast(i32, int)) |i32_val| .{
+            .i32 = i32_val,
+        } else .{
+            .i64 = int,
+        };
+    }
+};
+
+pub const CompVal = union(enum) {
+    type: Type.Ref,
+    int: SizedInt,
+    bool: bool,
+};
+
 pub const Symbol = struct {
     value: Value,
     type: Type.Ref,
@@ -64,7 +93,7 @@ pub const Symbol = struct {
     }
 
     pub fn atomicType(ref: Type.Ref) Symbol {
-        return .init(.type, .{ .type = ref }, .none);
+        return .init(.type, .atomicType(ref), .none);
     }
 
     pub const Value = union(enum) {
@@ -72,16 +101,23 @@ pub const Symbol = struct {
         constant: usize,
         /// allocated register
         reg: u8,
-        /// holds a compile time type value
-        type: Type.Ref,
         /// the variable compiles to a single instruction
         instr: Vm.Opcode.Instr,
+        /// holds a compile time known value
+        comp_value: CompVal,
+
+        pub fn atomicType(ref: Type.Ref) Value {
+            return .{ .comp_value = .{ .type = ref } };
+        }
     };
 };
 
 pub const Type = union(enum(u8)) {
     func: struct {
         return_type: Ref,
+    },
+    @"struct": struct {
+        namespace: Namespace.Index,
     },
 
     pub const Ref = enum(u32) {
@@ -122,6 +158,7 @@ pub const Type = union(enum(u8)) {
                 .type => return "type",
                 .void => return "void",
                 .noreturn => return "noreturn",
+                .poison => return "poison",
                 else => return "(unknown)",
             }
         }
@@ -465,6 +502,27 @@ fn emitIntInstrFromToken(s: *Self, instr: Opcode.Instr, tok_i: TokenIndex) Error
     }
 }
 
+fn emitIntValInstr(s: *Self, instr: Opcode.Instr, int: SizedInt) Error!void {
+    switch (int) {
+        .i8 => |i8_val| {
+            try s.emitOp(instr);
+            try s.emitVal(i8_val);
+        },
+        .i16 => |i16_val| {
+            try s.emitOpWithWidth(.width16, instr);
+            try s.emitVal(i16_val);
+        },
+        .i32 => |i32_val| {
+            try s.emitOpWithWidth(.width32, instr);
+            try s.emitVal(i32_val);
+        },
+        .i64 => |i64_val| {
+            try s.emitOpWithWidth(.width64, instr);
+            try s.emitVal(i64_val);
+        },
+    }
+}
+
 /// creates the Vm.Value.Func and pushes it to the constants array
 fn createBytecode(s: *Self, offset: usize) Error!usize {
     const bytecode = try s.constants_arena.create(Vm.Value.Func);
@@ -513,12 +571,7 @@ fn genDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
     const node = s.ast.getNode(decl);
     switch (node.kind) {
         .func_decl => return s.genFuncDecl(scope, decl),
-        .var_decl => {
-            return s.emitError(
-                .{ .direct_msg = "variable declarations at container scope not supported" },
-                s.ast.tokenSpan(node.main_token),
-            );
-        },
+        .var_decl => return s.genContainerVarDecl(scope, decl),
         else => unreachable,
     }
 }
@@ -529,8 +582,8 @@ fn genFuncDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
     const decl_node = s.ast.getNode(decl);
 
     const func_proto = s.ast.getNode(decl_node.data.node_and_node.@"0");
-
     const return_type = try s.genTypeExpr(scope, func_proto.data.node_and_extra.node);
+
     const block = decl_node.data.node_and_node.@"1";
 
     const return_info: ReturnInfo = .{
@@ -589,7 +642,55 @@ fn genFuncDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
     };
 }
 
-fn genVarDecl(s: *Self, scope: *Scope, decl: Node.Index, return_info: *const ReturnInfo) Error!*Scope {
+fn genContainerVarDecl(s: *Self, scope: *Scope, node: Node.Index) Error!void {
+    const decl = s.ast.getNode(node);
+
+    if (s.ast.tokenTag(decl.main_token) != .keyword_let) @panic("Container level mutable variables not implemented");
+
+    assert(scope.kind == .container);
+    const container = scope.cast(Scope.Container);
+    const slot = s.getNamespace(container.namespace)
+        .decls
+        .getOrPutAssumeCapacity(s.ast.tokenString(decl.main_token + 1));
+
+    if (slot.found_existing) {
+        return s.emitError(.{
+            .name_defined_multiple_times = .{
+                .name_tok = decl.main_token + 1,
+                .prev_def = slot.value_ptr.decl_node,
+            },
+        }, s.ast.tokenSpan(decl.main_token + 1));
+    }
+
+    const initial_type, const value = try s.genCompExpr(scope, decl.data.node_and_opt.@"0");
+    var var_type = initial_type;
+
+    if (decl.data.node_and_opt.@"1".toOptional()) |type_expr| {
+        const specified_type = try s.genTypeExpr(scope, type_expr);
+
+        var_type = specified_type;
+
+        if (!s.typesEql(specified_type, initial_type)) {
+            try s.emitError(
+                .{ .expected_type_because = .{
+                    .expected = specified_type,
+                    .because = type_expr,
+                    .found = initial_type,
+                } },
+                s.ast.nodeSpan(decl.data.node_and_opt.@"0"),
+            );
+        }
+    }
+
+    slot.value_ptr.* = .{
+        .is_mutable = false,
+        .value = .{ .comp_value = value },
+        .decl_node = node.toOptional(),
+        .type = var_type,
+    };
+}
+
+fn genLocalVarDecl(s: *Self, scope: *Scope, decl: Node.Index, return_info: *const ReturnInfo) Error!*Scope {
     const node = s.ast.getNode(decl);
 
     const var_reg = s.allocReg();
@@ -641,7 +742,7 @@ fn genBlock(s: *Self, base: *Scope, block: Node.Index, return_info: *const Retur
     for (stmts) |stmt| {
         const stmt_node = s.ast.getNode(stmt);
         switch (stmt_node.kind) {
-            .var_decl => scope = try s.genVarDecl(scope, stmt, return_info),
+            .var_decl => scope = try s.genLocalVarDecl(scope, stmt, return_info),
             else => {
                 const expr_type = try s.genExpr(scope, stmt, return_info);
                 if (s.typesEql(expr_type, .noreturn)) {
@@ -660,9 +761,27 @@ fn genBlock(s: *Self, base: *Scope, block: Node.Index, return_info: *const Retur
     return .void;
 }
 
-/// asserts the expression is a type and returns the contents
-/// of the type expr
 fn genTypeExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!Type.Ref {
+    const val_type, const val = try s.genCompExpr(scope, expr);
+
+    if (!s.typesEql(val_type, .type)) {
+        try s.emitError(
+            .{ .expected_type = .{
+                .expected = .type,
+                .found = val_type,
+            } },
+            s.ast.nodeSpan(expr),
+        );
+        return .poison;
+    }
+
+    return val.type;
+}
+
+/// Generates a value as a compile time known value and errors if it cannot be
+/// known easily.
+/// This function also applies to types as values.
+fn genCompExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!struct { Type.Ref, CompVal } {
     const node = s.ast.getNode(expr);
 
     switch (node.kind) {
@@ -674,25 +793,23 @@ fn genTypeExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!Type.Ref {
                     .{ .direct_msg = "Use of undeclared identifier" },
                     s.ast.tokenSpan(node.main_token),
                 );
-                return .poison;
+                return .{ .poison, undefined };
             };
 
-            if (!s.typesEql(symbol.type, .type)) {
-                try s.emitError(.{ .expected_type = .{
-                    .expected = .type,
-                    .found = symbol.type,
-                } }, s.ast.nodeSpan(expr));
-                return .poison;
-            }
+            if (symbol.value != .comp_value) {}
 
-            return symbol.value.type;
+            return .{ symbol.type, symbol.value.comp_value };
+        },
+        .int_literal => return .{
+            .int,
+            .{ .int = .fromTok(s, node.main_token) },
         },
         else => {
-            try s.emitError(.{ .expected_type = .{
-                .expected = .type,
-                .found = try s.genExpr(scope, expr, &.dummy),
-            } }, s.ast.nodeSpan(expr));
-            return .poison;
+            try s.emitError(
+                .{ .direct_msg = "compile time expression not implemented" },
+                s.ast.nodeSpan(expr),
+            );
+            return .{ .poison, undefined };
         },
     }
 }
@@ -727,7 +844,7 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
         },
         .for_cond_else,
         => @panic("For with else not implemented yet"),
-        .struct_type => @panic("Struct type not implemented yet"),
+        .struct_type => return .type,
         .int_literal => try s.genInt(node),
         .identifier => {
             const token = s.ast.tokens.get(node.main_token);
@@ -750,9 +867,18 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
                     try s.emitOpWithWidth(.width64, .load_constant);
                     try s.emitVal(constant);
                 },
-                .type => {},
                 .instr => |instr| {
                     try s.emitOp(instr);
+                },
+                .comp_value => |val| switch (symbol.type) {
+                    .int => try s.emitIntValInstr(.load_int_imm, val.int),
+                    .bool => if (val.bool) {
+                        try s.emitOp(.load_true);
+                    } else {
+                        try s.emitOp(.load_false);
+                    },
+                    .type => @panic("Attempt to generate type as runtime value"),
+                    else => @panic("comp value type not implemented yet"),
                 },
             }
             return symbol.type;
@@ -791,7 +917,7 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
             const func_data = s.types.get(func_type.toIdx());
 
             if (func_data != .func) {
-                s.emitError(
+                try s.emitError(
                     .{ .expected_fn_type = .{
                         .found = func_type,
                     } },
@@ -1003,7 +1129,10 @@ fn genAssignment(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: 
     const rvalue_type = try s.genExpr(scope, rvalue, return_info);
     const lvalue_type, const lvalue_reg = try s.genLvalExpr(scope, lvalue);
 
-    if (!s.typesEql(lvalue_type, rvalue_type)) {
+    if (lvalue_type != .poison and
+        rvalue_type != .poison and
+        !s.typesEql(lvalue_type, rvalue_type))
+    {
         try s.emitError(
             .{ .expected_type = .{ .expected = lvalue_type, .found = rvalue_type } },
             s.ast.nodeSpan(rvalue),
