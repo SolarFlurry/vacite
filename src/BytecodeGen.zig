@@ -75,6 +75,10 @@ pub const CompVal = union(enum) {
     type: Type.Ref,
     int: SizedInt,
     bool: bool,
+
+    pub fn typeVal(ref: Type.Ref) CompVal {
+        return .{ .type = ref };
+    }
 };
 
 pub const Symbol = struct {
@@ -93,7 +97,7 @@ pub const Symbol = struct {
     }
 
     pub fn atomicType(ref: Type.Ref) Symbol {
-        return .init(.type, .atomicType(ref), .none);
+        return .init(.type, .typeVal(ref), .none);
     }
 
     pub const Value = union(enum) {
@@ -106,8 +110,8 @@ pub const Symbol = struct {
         /// holds a compile time known value
         comp_value: CompVal,
 
-        pub fn atomicType(ref: Type.Ref) Value {
-            return .{ .comp_value = .{ .type = ref } };
+        pub fn typeVal(ref: Type.Ref) Value {
+            return .{ .comp_value = .typeVal(ref) };
         }
     };
 };
@@ -538,33 +542,41 @@ fn createBytecode(s: *Self, offset: usize) Error!usize {
 pub fn genBytecode(s: *Self) Error!void {
     const root_node = s.ast.getNode(.root);
 
-    const namespace = try s.addNamespace(.{
-        .decls = .empty,
-    });
-
-    const decls = &s.getNamespace(namespace).decls;
-
     var root_scope: Scope.Root = .{};
-    var container_scope: Scope.Container = .{
-        .parent = &root_scope.base,
-        .namespace = namespace,
-    };
 
-    const num_of_decls = @backingInt(root_node.data.extra_range.end) - @backingInt(root_node.data.extra_range.start);
-    try decls.ensureTotalCapacity(s.gpa, num_of_decls);
-
-    // lock pointers as we have allocated enough space for all decls
-    decls.lockPointers();
-    defer decls.unlockPointers();
-
-    for (s.ast.extraDataSlice(root_node.data.extra_range, Node.Index)) |node| {
-        try s.genDecl(&container_scope.base, node);
-    }
+    const namespace = try s.genContainerDecls(&root_scope.base, root_node.data.extra_range);
+    // the root namespace should be the first one added
+    assert(namespace == .top);
 
     // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
     _ = try s.bytecode.addManyAsSlice(s.gpa, 8);
 
     if (s.diagnositcs.diagnostics.len > 0) return error.GenError;
+}
+
+pub fn genContainerDecls(s: *Self, scope: *Scope, decls: Ast.ExtraRange) Error!Namespace.Index {
+    const namespace = try s.addNamespace(.{
+        .decls = .empty,
+    });
+
+    const decls_map = &s.getNamespace(namespace).decls;
+
+    var container_scope: Scope.Container = .{
+        .parent = scope,
+        .namespace = namespace,
+    };
+
+    try decls_map.ensureTotalCapacity(s.gpa, decls.len());
+
+    // lock pointers as we have allocated enough space for all decls
+    decls_map.lockPointers();
+    defer decls_map.unlockPointers();
+
+    for (s.ast.extraDataSlice(decls, Node.Index)) |decl| {
+        try s.genDecl(&container_scope.base, decl);
+    }
+
+    return namespace;
 }
 
 fn genDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
@@ -804,6 +816,16 @@ fn genCompExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!struct { Type.Re
             .int,
             .{ .int = .fromTok(s, node.main_token) },
         },
+        .struct_type => {
+            const namespace = try s.genContainerDecls(scope, node.data.extra_range);
+
+            return .{
+                .type,
+                .typeVal(try s.addType(.{ .@"struct" = .{
+                    .namespace = namespace,
+                } })),
+            };
+        },
         else => {
             try s.emitError(
                 .{ .direct_msg = "compile time expression not implemented" },
@@ -877,7 +899,12 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
                     } else {
                         try s.emitOp(.load_false);
                     },
-                    .type => @panic("Attempt to generate type as runtime value"),
+                    .type => {
+                        try s.emitError(.{
+                            .direct_msg = "Usage of type as runtime value",
+                        }, s.ast.tokenSpan(node.main_token));
+                        return .poison;
+                    },
                     else => @panic("comp value type not implemented yet"),
                 },
             }

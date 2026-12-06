@@ -25,6 +25,10 @@ pub const ExtraIndex = enum(u32) { _ };
 pub const ExtraRange = struct {
     start: ExtraIndex,
     end: ExtraIndex,
+
+    pub fn len(range: ExtraRange) u32 {
+        return @backingInt(range.end) - @backingInt(range.start);
+    }
 };
 
 pub const NodeList = std.MultiArrayList(Node);
