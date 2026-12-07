@@ -39,21 +39,24 @@ pub fn debugTokens(s: *const Ast) std.Io.Writer.Error!void {
 }
 
 fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: u32) std.Io.Writer.Error!void {
-    const node = s.getNode(node_i);
+    const tab = "  ";
 
-    try writer.splatBytesAll("  ", indent);
+    const node = s.getNode(node_i);
+    const data = node.data;
+
+    try writer.splatBytesAll(tab, indent);
     try print(writer, "<d>.<0c>{s}<0>", .{@tagName(node.kind)});
 
     switch (node.kind) {
         .root => unreachable,
         .infix_op, .assign_op => {
             try print(writer, " <y>'{s}'<0>:\n", .{s.tokenString(node.main_token)});
-            try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
-            try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
+            try printNode(s, writer, data.node_and_node.@"0", indent + 1);
+            try printNode(s, writer, data.node_and_node.@"1", indent + 1);
         },
         .prefix_op => {
             try print(writer, " <y>'{s}'<0>:\n", .{s.tokenString(node.main_token)});
-            try printNode(s, writer, node.data.node, indent + 1);
+            try printNode(s, writer, data.node, indent + 1);
         },
         .int_literal => {
             const str = s.tokenString(node.main_token);
@@ -66,10 +69,10 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
         .var_decl => {
             const ident = s.tokens.get(node.main_token + 1);
             try print(writer, " `{s}`:\n", .{s.source[ident.loc.start..ident.loc.end]});
-            try printNode(s, writer, node.data.node_and_opt.@"0", indent + 1);
+            try printNode(s, writer, data.node_and_opt.@"0", indent + 1);
         },
         .@"return" => {
-            if (node.data.opt.toOptional()) |return_expr| {
+            if (data.opt.toOptional()) |return_expr| {
                 try writer.writeAll(":\n");
                 try printNode(s, writer, return_expr, indent + 1);
                 return;
@@ -78,30 +81,54 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
         },
         .@"if" => {
             try writer.writeAll(":\n");
-            try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
-            try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
+            try printNode(s, writer, data.node_and_node.@"0", indent + 1);
+            try printNode(s, writer, data.node_and_node.@"1", indent + 1);
         },
         .if_else => {
             try writer.writeAll(":\n");
 
-            const if_else = s.extraData(node.data.node_and_extra.extra, Node.IfElse);
+            const if_else = s.extraData(data.node_and_extra.extra, Node.IfElse);
 
-            try printNode(s, writer, node.data.node_and_extra.node, indent + 1);
+            try printNode(s, writer, data.node_and_extra.node, indent + 1);
             try printNode(s, writer, if_else.then_expr, indent + 1);
             try printNode(s, writer, if_else.else_expr, indent + 1);
         },
         .block => {
             try writer.writeAll(":\n");
-            const stmts = s.extraDataSlice(node.data.extra_range, Node.Index);
+            const stmts = s.extraDataSlice(data.extra_range, Node.Index);
             for (stmts) |stmt| {
                 try printNode(s, writer, stmt, indent + 1);
             }
         },
+        .func_proto => {
+            try print(writer, ":\n", .{});
+            var tok_i = node.main_token + 3;
+            for (s.extraDataSlice(s.extraData(
+                data.node_and_extra.extra,
+                Ast.ExtraRange,
+            ), Node.Index)) |param_type| {
+                try writer.splatBytesAll(tab, indent + 1);
+                try print(writer, "<d>.<0b>param<0> `{s}`:\n", .{s.tokenString(tok_i)});
+                try printNode(s, writer, param_type, indent + 2);
+
+                while (true) {
+                    switch (s.tokenTag(tok_i)) {
+                        .eof, .r_paren, .comma => break,
+                        else => {},
+                    }
+                    tok_i += 1;
+                }
+
+                tok_i += 1;
+            }
+
+            try printNode(s, writer, data.node_and_extra.node, indent + 1);
+        },
         .func_decl => {
             const ident = s.tokens.get(node.main_token + 1);
             try print(writer, " `{s}`:\n", .{s.source[ident.loc.start..ident.loc.end]});
-            try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
-            try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
+            try printNode(s, writer, data.node_and_node.@"0", indent + 1);
+            try printNode(s, writer, data.node_and_node.@"1", indent + 1);
         },
         .identifier => {
             const ident = s.tokens.get(node.main_token);
@@ -109,18 +136,18 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
         },
         .forever => {
             try print(writer, ":\n", .{});
-            try printNode(s, writer, node.data.node, indent + 1);
+            try printNode(s, writer, data.node, indent + 1);
         },
         .for_cond => {
             try print(writer, ":\n", .{});
-            try printNode(s, writer, node.data.node_and_node.@"0", indent + 1);
-            try printNode(s, writer, node.data.node_and_node.@"1", indent + 1);
+            try printNode(s, writer, data.node_and_node.@"0", indent + 1);
+            try printNode(s, writer, data.node_and_node.@"1", indent + 1);
         },
         .@"for" => {
-            const for_data = s.extraData(node.data.node_and_extra.extra, Node.For);
+            const for_data = s.extraData(data.node_and_extra.extra, Node.For);
 
             try print(writer, ":\n", .{});
-            try printNode(s, writer, node.data.node_and_extra.node, indent + 1);
+            try printNode(s, writer, data.node_and_extra.node, indent + 1);
             try printNode(s, writer, for_data.body, indent + 1);
             try printNode(s, writer, for_data.post, indent + 1);
             if (for_data.@"else".toOptional()) |else_expr| {
@@ -129,7 +156,7 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
         },
         .struct_type => {
             try print(writer, ":\n", .{});
-            const decls = s.extraDataSlice(node.data.extra_range, Node.Index);
+            const decls = s.extraDataSlice(data.extra_range, Node.Index);
             for (decls) |decl| {
                 try printNode(s, writer, decl, indent + 1);
             }

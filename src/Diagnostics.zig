@@ -110,6 +110,10 @@ pub const Diagnostic = struct {
             return_type_node: Node.Index,
             return_type: Type.Ref,
         },
+        expected_n_args: struct {
+            expected: u32,
+            found: u32,
+        },
     };
 
     pub fn write(
@@ -263,6 +267,21 @@ pub const Diagnostic = struct {
                 });
                 labels.appendAssumeCapacity(.{
                     .message = "Function declared here",
+                    .span = s.span,
+                });
+            },
+            .expected_n_args => |d| {
+                try print(writer, "Expected <r>{d}<0> argument{s}, found <r>{d}<0>\n", .{
+                    d.expected,
+                    if (d.expected != 1) "s" else "",
+                    d.found,
+                });
+
+                labels.appendAssumeCapacity(.{
+                    .message = try printA(arena, "This function expects <r>{d}<0> argument{s}", .{
+                        d.expected,
+                        if (d.expected != 1) "s" else "",
+                    }),
                     .span = s.span,
                 });
             },

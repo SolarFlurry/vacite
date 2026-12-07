@@ -49,7 +49,7 @@ pub const Node = struct {
         /// main_token: `func`
         /// data: node_and_extra
         ///   node: the return type expr
-        ///   extra: ExtraRange of Param
+        ///   extra: points to an `ExtraRange` of the param type expressions
         func_proto,
         /// var ident = initial
         /// let ident Type = initial
@@ -363,6 +363,7 @@ pub fn genBytecode(
         bytecode_gen.types.deinit(gpa);
         bytecode_gen.bytecode.deinit(gpa);
         bytecode_gen.constants.deinit(gpa);
+        bytecode_gen.types_extra.deinit(gpa);
         bytecode_gen.deinitNamespaces();
     }
 
@@ -395,7 +396,7 @@ pub fn genBytecode(
 
     const func = std.mem.bytesToValue(Vm.Value.Func, bytecode_ptr);
 
-    try vm.pushStackFrame(func);
+    try vm.pushStackFrame(func, 0);
 
     return vm;
 }

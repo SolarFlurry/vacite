@@ -56,8 +56,14 @@ fn failError(p: *Parser, data: Diagnostics.Diagnostic.Data, span: Span) Error {
     return error.ParseError;
 }
 
+fn failToken(p: *Parser, data: Diagnostics.Diagnostic.Data, tok_i: TokenIndex) Error {
+    @branchHint(.cold);
+    return p.failError(data, p.tokenSpan(tok_i));
+}
+
 /// only returns error.ParseError if the current token is `.eof`
 fn resilientError(p: *Parser, data: Diagnostics.Diagnostic.Data, span: Span) Error!void {
+    @branchHint(.cold);
     try p.diagnostics.add(.{
         .level = .@"error",
         .span = span,
@@ -93,10 +99,10 @@ fn tokenSpan(p: *const Parser, tok: TokenIndex) Span {
 
 fn expectToken(p: *Parser, expected: Lexer.Token.Tag) Error!TokenIndex {
     if (p.tokens.get(p.tok_i).tag != expected) {
-        return p.failError(.{ .expected_token = .{
+        return p.failToken(.{ .expected_token = .{
             .expected = expected,
             .unexpected = p.tokenTag(p.tok_i),
-        } }, p.tokenSpan(p.tok_i));
+        } }, p.tok_i);
     }
     return p.nextToken();
 }
@@ -107,13 +113,10 @@ fn eatToken(p: *Parser, expected: Token.Tag) ?TokenIndex {
 }
 
 fn expectClosingToken(p: *Parser, closing: Token.Tag, prev: TokenIndex) Error!TokenIndex {
-    return p.eatToken(closing) orelse return p.failError(
-        .{ .expected_closing = .{
-            .expected = closing,
-            .prev = prev,
-        } },
-        p.tokenSpan(p.tok_i),
-    );
+    return p.eatToken(closing) orelse return p.failToken(.{ .expected_closing = .{
+        .expected = closing,
+        .prev = prev,
+    } }, p.tok_i);
 }
 
 fn addNode(p: *Parser, elem: Ast.Node) Allocator.Error!Node.Index {
@@ -182,7 +185,7 @@ fn parseContainerMembers(p: *Parser) Error!ExtraRange {
             .keyword_var,
             => try p.parseDecl(),
             .eof, .r_brace => break,
-            else => return p.failError(.{ .expected_decl = p.tokenTag(p.tok_i) }, p.tokenSpan(p.tok_i)),
+            else => return p.failToken(.{ .expected_decl = p.tokenTag(p.tok_i) }, p.tok_i),
         };
 
         if (p.tokenTag(p.tok_i) == .semicolon or p.tokenTag(p.tok_i - 1) != .r_brace) {
@@ -213,7 +216,7 @@ fn parseDecl(p: *Parser) Error!Node.Index {
         .keyword_var,
         => return p.parseVarDecl(),
         else => {
-            return p.failError(.{ .expected_decl = p.tokenTag(p.tok_i) }, p.tokenSpan(p.tok_i));
+            return p.failToken(.{ .expected_decl = p.tokenTag(p.tok_i) }, p.tok_i);
         },
     }
 }
@@ -246,28 +249,21 @@ fn parseFuncDecl(p: *Parser) Error!Node.Index {
     const func_node_idx = try p.reserveNode();
 
     _ = p.eatToken(.identifier);
-    if (p.tokenTag(p.tok_i) == .l_paren) {
-        _ = p.nextToken();
-        _ = try p.expectToken(.r_paren);
-    } else {
-        return p.failError(
-            .{ .expected_token = .{
-                .unexpected = p.tokenTag(p.tok_i),
-                .expected = .l_paren,
-            } },
-            p.tokenSpan(p.tok_i),
-        );
-    }
+    const lparen_tok = try p.expectToken(.l_paren);
+
+    const params = try p.parseParamList();
+
+    _ = try p.expectClosingToken(.r_paren, lparen_tok);
 
     const return_type = try p.parseTypeExpr() orelse return p.failError(.{
         .expected_expr = p.tokenTag(p.tok_i),
     }, p.tokenSpan(p.tok_i));
-    const block = try p.parseBlock() orelse return p.failError(
+    const block = try p.parseBlock() orelse return p.failToken(
         .{ .expected_token = .{
             .unexpected = p.tokenTag(p.tok_i),
             .expected = .l_brace,
         } },
-        p.tokenSpan(p.tok_i),
+        p.tok_i,
     );
 
     return p.addNode(.{
@@ -277,7 +273,7 @@ fn parseFuncDecl(p: *Parser) Error!Node.Index {
                 .main_token = fn_token,
                 .data = .{ .node_and_extra = .{
                     .node = return_type,
-                    .extra = undefined,
+                    .extra = try p.addExtraStruct(params),
                 } },
                 .kind = .func_proto,
             }),
@@ -285,6 +281,29 @@ fn parseFuncDecl(p: *Parser) Error!Node.Index {
         } },
         .kind = .func_decl,
     });
+}
+
+fn parseParamList(p: *Parser) Error!ExtraRange {
+    const scratch_top = p.scratch.items.len;
+    defer p.scratch.shrinkRetainingCapacity(scratch_top);
+
+    while (true) {
+        switch (p.tokenTag(p.tok_i)) {
+            .eof, .r_paren => break,
+            else => {},
+        }
+
+        _ = try p.expectToken(.identifier);
+        const type_node = try p.expectTypeExpr();
+
+        if (p.tokenTag(p.tok_i) != .r_paren) {
+            _ = try p.expectToken(.comma);
+        }
+
+        try p.scratch.append(p.gpa, type_node);
+    }
+
+    return p.listToSpan(p.scratch.items[scratch_top..]);
 }
 
 const OperInfo = struct {
@@ -339,7 +358,10 @@ fn expectAssignExpr(p: *Parser) Error!Node.Index {
 }
 
 fn expectExpr(p: *Parser) Error!Node.Index {
-    return try p.parseExpr() orelse return p.failError(.{ .expected_expr = p.tokenTag(p.tok_i) }, p.tokenSpan(p.tok_i));
+    return try p.parseExpr() orelse return p.failToken(
+        .{ .expected_expr = p.tokenTag(p.tok_i) },
+        p.tok_i,
+    );
 }
 
 fn parseExpr(p: *Parser) Error!?Node.Index {
@@ -387,7 +409,7 @@ fn parsePrefixExpr(p: *Parser) Error!?Node.Index {
 }
 
 fn expectPrefixExpr(p: *Parser) Error!Node.Index {
-    return try p.parsePrefixExpr() orelse return p.failError(.{ .expected_expr = p.tokenTag(p.tok_i) }, p.tokenSpan(p.tok_i));
+    return try p.parsePrefixExpr() orelse return p.failToken(.{ .expected_expr = p.tokenTag(p.tok_i) }, p.tok_i);
 }
 
 fn parsePrimaryExpr(p: *Parser) Error!?Node.Index {
@@ -399,6 +421,13 @@ fn parsePrimaryExpr(p: *Parser) Error!?Node.Index {
         }),
         else => p.parseTypeExpr(),
     };
+}
+
+fn expectTypeExpr(p: *Parser) Error!Node.Index {
+    return try p.parseTypeExpr() orelse return p.failToken(
+        .{ .expected_expr = p.tokenTag(p.tok_i) },
+        p.tok_i,
+    );
 }
 
 fn parseTypeExpr(p: *Parser) Error!?Node.Index {
@@ -458,9 +487,9 @@ fn parsePrimaryTypeExpr(p: *Parser) Error!?Node.Index {
         .l_paren => {
             const l_paren_tok = p.nextToken();
 
-            const expr = try p.parseExpr() orelse return p.failError(
+            const expr = try p.parseExpr() orelse return p.failToken(
                 .{ .expected_expr = p.tokenTag(p.tok_i) },
-                p.tokenSpan(p.tok_i),
+                p.tok_i,
             );
             _ = try p.expectClosingToken(.r_paren, l_paren_tok);
             return expr;
@@ -550,10 +579,10 @@ fn parseBlock(p: *Parser) Error!?Node.Index {
             .keyword_let,
             .keyword_var,
             => try p.parseVarDecl(),
-            .eof => return p.failError(.{ .expected_closing = .{
+            .eof => return p.failToken(.{ .expected_closing = .{
                 .expected = .r_brace,
                 .prev = start_token,
-            } }, p.tokenSpan(p.tok_i)),
+            } }, p.tok_i),
             else => try p.expectAssignExpr(),
         };
 

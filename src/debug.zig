@@ -7,6 +7,25 @@ const Vm = @import("Vm.zig");
 const BytecodeArray = Vm.BytecodeArray;
 const Opcode = Vm.Opcode;
 
+fn reg(bytes: []const u8, start: usize, comptime int_width: u8) Reg {
+    return .{ .inner = readInt(bytes, start, int_width) };
+}
+
+const Reg = struct {
+    inner: isize,
+
+    pub fn format(
+        self: Reg,
+        writer: *std.Io.Writer,
+    ) std.Io.Writer.Error!void {
+        if (self.inner < 0) {
+            try writer.print("a{d}", .{@abs(self.inner) - @sizeOf(Vm.StackFrameHeader) / @sizeOf(usize) - 1});
+            return;
+        }
+        try writer.print("r{d}", .{self.inner});
+    }
+};
+
 pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
     var buffer: [64]u8 = undefined;
     const debug_writer = std.debug.lockStderr(&buffer);
@@ -48,26 +67,26 @@ pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
                     .load_false => try writer.print("ldfs : acc = false", .{}),
                     .load_int_imm => try writer.print("ldia : acc = {d}", .{readUint(s, i + 1, w)}),
                     .load_constant => try writer.print("ldca : acc = c{d}", .{readUint(s, i + 1, w)}),
-                    .store_to_reg => try writer.print("star : r{d} = acc", .{readUint(s, i + 1, w)}),
-                    .load_from_reg => try writer.print("ldra : acc = r{d}", .{readUint(s, i + 1, w)}),
+                    .store_to_reg => try writer.print("star : {f} = acc", .{reg(s, i + 1, w)}),
+                    .load_from_reg => try writer.print("ldra : acc = {f}", .{reg(s, i + 1, w)}),
                     .jump => try writer.print("jump -> {d:1}", .{readInt(s, i + 1, w)}),
                     .jump_if_false => try writer.print("jif : if (!acc) jump -> {d:1}", .{readInt(s, i + 1, w)}),
-                    .call => try writer.writeAll("call"),
+                    .call => try writer.print("call -> acc(..{f})", .{reg(s, i + 1, w)}),
                     .func_return => try writer.writeAll("ret"),
                     .int_add_imm => try writer.print("iaddi : acc += {d}", .{readUint(s, i + 1, w)}),
                     .int_sub_imm => try writer.print("isubi : acc -= {d}", .{readUint(s, i + 1, w)}),
                     .int_mul_imm => try writer.print("imuli : acc *= {d}", .{readUint(s, i + 1, w)}),
                     .int_div_imm => try writer.print("idivi : acc /= {d}", .{readUint(s, i + 1, w)}),
-                    .int_add => try writer.print("iadd : acc += r{d}", .{readUint(s, i + 1, w)}),
-                    .int_sub => try writer.print("isub : acc -= r{d}", .{readUint(s, i + 1, w)}),
-                    .int_mul => try writer.print("imul : acc *= r{d}", .{readUint(s, i + 1, w)}),
-                    .int_div => try writer.print("idiv : acc /= r{d}", .{readUint(s, i + 1, w)}),
+                    .int_add => try writer.print("iadd : acc += {f}", .{reg(s, i + 1, w)}),
+                    .int_sub => try writer.print("isub : acc -= {f}", .{reg(s, i + 1, w)}),
+                    .int_mul => try writer.print("imul : acc *= {f}", .{reg(s, i + 1, w)}),
+                    .int_div => try writer.print("idiv : acc /= {f}", .{reg(s, i + 1, w)}),
                     .int_negate => try writer.print("ineg : acc = -acc", .{}),
-                    .int_equal => try writer.print("ieql : acc = (acc == r{d})", .{readUint(s, i + 1, w)}),
-                    .int_greater => try writer.print("igt : acc = (acc > r{d})", .{readUint(s, i + 1, w)}),
-                    .int_greater_or_equal => try writer.print("igte : acc = (acc >= r{d})", .{readUint(s, i + 1, w)}),
-                    .int_less => try writer.print("ilt : acc = (acc < r{d})", .{readUint(s, i + 1, w)}),
-                    .int_less_or_equal => try writer.print("ilte : acc = (acc <= r{d})", .{readUint(s, i + 1, w)}),
+                    .int_equal => try writer.print("ieql : acc = (acc == {f})", .{reg(s, i + 1, w)}),
+                    .int_greater => try writer.print("igt : acc = (acc > {f})", .{reg(s, i + 1, w)}),
+                    .int_greater_or_equal => try writer.print("igte : acc = (acc >= {f})", .{reg(s, i + 1, w)}),
+                    .int_less => try writer.print("ilt : acc = (acc < {f})", .{reg(s, i + 1, w)}),
+                    .int_less_or_equal => try writer.print("ilte : acc = (acc <= {f})", .{reg(s, i + 1, w)}),
                     .bool_not => try writer.print("lnot : acc = !acc", .{}),
                     .str_write => try writer.writeAll("write"),
                 }
@@ -85,12 +104,12 @@ fn getInstrLength(instr: Opcode.Instr, width: u8) usize {
     switch (instr) {
         .str_write,
         .func_return,
-        .call,
         .load_true,
         .load_false,
         .int_negate,
         .bool_not,
         => return 1,
+        .call,
         .load_int_imm,
         .load_constant,
         .store_to_reg,
@@ -128,28 +147,4 @@ fn readUint(bytes: []const u8, start: usize, comptime int_width: u8) @Int(.unsig
 }
 fn readInt(bytes: []const u8, start: usize, comptime int_width: u8) @Int(.signed, 1 << int_width + 2) {
     return readSInt(.signed, bytes, start, int_width);
-}
-
-fn opOneImm(
-    name: []const u8,
-    s: []const u8,
-    writer: *std.Io.Writer,
-    i: usize,
-    comptime width: u8,
-) !void {
-    const immediate = readUint(s, i + 1, width);
-
-    try writer.print("{s} #{d}", .{ name, immediate });
-}
-
-fn opOneReg(
-    name: []const u8,
-    s: []const u8,
-    writer: *std.Io.Writer,
-    i: usize,
-    comptime width: u8,
-) !void {
-    const reg = readUint(s, i + 1, width);
-
-    try writer.print("{s} r{d}", .{ name, reg });
 }

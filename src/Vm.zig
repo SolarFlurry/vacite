@@ -45,7 +45,7 @@ pub const Value = extern union {
 
 pub const StackFrameHeader = struct {
     callee_pc: usize,
-    callee_fp: usize,
+    fp_offset: usize,
 };
 
 pub const Opcode = enum(u8) {
@@ -134,36 +134,39 @@ pub fn deinit(s: *Vm) void {
     s.gpa.free(s.constants);
 }
 
-pub fn pushStackFrame(s: *Vm, func_data: Value.Func) error{OutOfMemory}!void {
+pub fn pushStackFrame(s: *Vm, func_data: Value.Func, fp_offset: usize) error{OutOfMemory}!void {
     const stack_frame: StackFrameHeader = .{
         .callee_pc = s.pc,
-        .callee_fp = s.fp,
+        .fp_offset = fp_offset,
     };
 
-    try s.stack.ensureTotalCapacity(s.gpa, s.stack.items.len + 2 + func_data.reg_file_size);
+    const new_fp = s.fp + fp_offset;
+    try s.stack.ensureTotalCapacity(s.gpa, new_fp + 2 + func_data.reg_file_size);
+    s.stack.items.len = new_fp + 2 + func_data.reg_file_size;
 
-    s.fp = s.stack.items.len;
+    s.fp = new_fp;
 
-    s.stack.appendAssumeCapacity(stack_frame.callee_pc);
-    s.stack.appendAssumeCapacity(stack_frame.callee_fp);
+    s.stack.items[s.fp] = stack_frame.callee_pc;
+    s.stack.items[s.fp + 1] = stack_frame.fp_offset;
 
-    s.stack.items.len += func_data.reg_file_size;
     s.pc = func_data.bytecode_offset;
 }
 
 pub fn currentStackFrame(s: *Vm) StackFrameHeader {
     return .{
         .callee_pc = s.stack.items[s.fp],
-        .callee_fp = s.stack.items[s.fp + 1],
+        .fp_offset = s.stack.items[s.fp + 1],
     };
 }
 
-fn getReg(s: *Vm, reg: usize) Value {
-    return .fromUsize(s.stack.items[s.fp + 2 + reg]);
+fn getReg(s: *Vm, reg: isize) Value {
+    const start: isize = @intCast(s.fp + 2);
+    return .fromUsize(s.stack.items[@intCast(start + reg)]);
 }
 
-fn setReg(s: *Vm, reg: usize, value: Value) void {
-    s.stack.items[s.fp + 2 + reg] = value.toUsize();
+fn setReg(s: *Vm, reg: isize, value: Value) void {
+    const start: isize = @intCast(s.fp + 2);
+    s.stack.items[@intCast(start + reg)] = value.toUsize();
 }
 
 fn readInstr(s: *Vm) Opcode {
@@ -221,11 +224,11 @@ pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!voi
             .load_false => s.acc = .{ .bool = false },
 
             .store_to_reg => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 s.setReg(reg, s.acc);
             },
             .load_from_reg => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 s.acc = s.getReg(reg);
             },
             .int_add_imm => s.acc.int = s.acc.int + s.readBytes(i64, width),
@@ -233,46 +236,46 @@ pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!voi
             .int_mul_imm => s.acc.int = s.acc.int * s.readBytes(i64, width),
             .int_div_imm => s.acc.int = @divTrunc(s.acc.int, s.readBytes(i64, width)),
             .int_add => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 s.acc.int = s.acc.int + s.getReg(reg).int;
             },
             .int_sub => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 s.acc.int = s.acc.int - s.getReg(reg).int;
             },
             .int_mul => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 s.acc.int = s.acc.int * s.getReg(reg).int;
             },
             .int_div => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 s.acc.int = @divTrunc(s.acc.int, s.getReg(reg).int);
             },
 
             .int_negate => s.acc.int = -s.acc.int,
 
             .int_equal => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 const result = s.acc.int == s.getReg(reg).int;
                 s.acc = .{ .bool = result };
             },
             .int_greater => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 const result = s.acc.int > s.getReg(reg).int;
                 s.acc = .{ .bool = result };
             },
             .int_greater_or_equal => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 const result = s.acc.int >= s.getReg(reg).int;
                 s.acc = .{ .bool = result };
             },
             .int_less => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 const result = s.acc.int < s.getReg(reg).int;
                 s.acc = .{ .bool = result };
             },
             .int_less_or_equal => {
-                const reg = s.readBytes(usize, width);
+                const reg = s.readBytes(isize, width);
                 const result = s.acc.int <= s.getReg(reg).int;
                 s.acc = .{ .bool = result };
             },
@@ -291,12 +294,10 @@ pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!voi
 
                 const stack_frame = s.currentStackFrame();
 
-                s.stack.shrinkRetainingCapacity(s.fp);
-
-                if (s.stack.items.len == 0) return;
+                if (s.fp == 0) return;
 
                 s.pc = stack_frame.callee_pc;
-                s.fp = stack_frame.callee_fp;
+                s.fp -= stack_frame.fp_offset;
             },
 
             .jump_if_false => {
@@ -315,10 +316,11 @@ pub fn run(s: *Vm, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!voi
                 s.pc +%= @bitCast(offset);
             },
             .call => {
+                const fp_offset = s.readBytes(u64, width);
                 const func_ptr: [*]const u8 = @ptrCast(s.acc.heap_obj);
                 const func = std.mem.bytesAsValue(Value.Func, func_ptr);
 
-                try s.pushStackFrame(func.*);
+                try s.pushStackFrame(func.*, fp_offset);
             },
 
             .str_write => {
