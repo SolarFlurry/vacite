@@ -106,6 +106,10 @@ pub const Diagnostic = struct {
             name_tok: TokenIndex,
             prev_def: Node.OptionalIndex,
         },
+        non_void_implicit_return: struct {
+            return_type_node: Node.Index,
+            return_type: Type.Ref,
+        },
     };
 
     pub fn write(
@@ -246,6 +250,19 @@ pub const Diagnostic = struct {
                 }
                 labels.appendAssumeCapacity(.{
                     .message = "Defined here again",
+                    .span = s.span,
+                });
+            },
+            .non_void_implicit_return => |d| {
+                const return_type_string = d.return_type.toString();
+                try print(writer, "Function with non-void return type <r>{s}<0> implicitly returns\n", .{return_type_string});
+
+                labels.appendAssumeCapacity(.{
+                    .message = try printA(arena, "Return type is <r>{s}<0>", .{return_type_string}),
+                    .span = ast.nodeSpan(d.return_type_node),
+                });
+                labels.appendAssumeCapacity(.{
+                    .message = "Function declared here",
                     .span = s.span,
                 });
             },

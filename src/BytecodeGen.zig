@@ -604,6 +604,21 @@ fn genFuncDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
     };
 
     _ = try s.genBlock(scope, block, &return_info);
+    const body_type = try s.genBlock(new_scope, block, &return_info);
+
+    if (!s.typesEql(body_type, .noreturn)) {
+        if (s.typesEql(return_type, .void)) {
+            try s.emitOp(.func_return);
+        } else {
+            try s.emitError(
+                .{ .non_void_implicit_return = .{
+                    .return_type = return_type,
+                    .return_type_node = func_proto.data.node_and_extra.node,
+                } },
+                s.ast.nodeSpan(node),
+            );
+        }
+    }
 
     if (s.last_emitted.instr != .func_return) {
         try s.emitOp(.func_return);
@@ -748,6 +763,7 @@ fn genBlock(s: *Self, base: *Scope, block: Node.Index, return_info: *const Retur
     var scope = base;
 
     const start_regs = s.allocated_regs;
+    defer s.allocated_regs = start_regs;
 
     const stmts = s.ast.extraDataSlice(node.data.extra_range, Node.Index);
 
@@ -767,8 +783,6 @@ fn genBlock(s: *Self, base: *Scope, block: Node.Index, return_info: *const Retur
             },
         }
     }
-
-    s.allocated_regs = start_regs;
 
     return .void;
 }
