@@ -1,3 +1,5 @@
+let hello = hello;
+
 func fib() int {
     return "42";
 }

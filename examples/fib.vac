@@ -11,12 +11,13 @@ func fib(n int) int {
 }
 
 func fib-rec(n int) int {
-    if n == 0: return 0;
-    if n == 1: return 1;
-    return fib-rec(n - 2) + fib-rec(n - 1);
+    if n <= 1: return n;
+    return fib-rec(n - 1) + fib-rec(n - 2);
 }
 
 func main() void {
     -- expects 8
     fib(6);
+    -- also expects 8
+    fib-rec(6);
 }

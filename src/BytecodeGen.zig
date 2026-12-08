@@ -75,9 +75,27 @@ pub const CompVal = union(enum) {
     type: Type.Ref,
     int: SizedInt,
     bool: bool,
+    /// index into constants array, such as a function or string
+    constant: u32,
 
     pub fn typeVal(ref: Type.Ref) CompVal {
         return .{ .type = ref };
+    }
+};
+
+pub const DeclSymbol = union(enum) {
+    analysed: Symbol,
+    non_analysed: Node.Index,
+    /// This decl is currently under analysis. Used to find recursive references
+    analysing: Node.Index,
+
+    /// assumes `decl_symbol` is not `.analysing`
+    pub fn toSymbol(decl_symbol: DeclSymbol, bgen: *Self, scope: *Scope) Error!?Symbol {
+        switch (decl_symbol) {
+            .analysed => |d| return d,
+            .non_analysed => |d| return try bgen.genDecl(scope, d),
+            .analysing => unreachable,
+        }
     }
 };
 
@@ -86,6 +104,16 @@ pub const Symbol = struct {
     type: Type.Ref,
     is_mutable: bool,
     decl_node: Node.OptionalIndex,
+
+    /// used when returning a symbol after an error
+    pub fn nullVal(decl_node: Node.OptionalIndex) Symbol {
+        return .{
+            .value = undefined,
+            .type = .poison,
+            .is_mutable = false,
+            .decl_node = decl_node,
+        };
+    }
 
     pub fn init(ref: Type.Ref, value: Value, decl_node: Node.OptionalIndex) Symbol {
         return .{
@@ -101,8 +129,6 @@ pub const Symbol = struct {
     }
 
     pub const Value = union(enum) {
-        /// index into constants array
-        constant: u32,
         /// allocated register
         reg: i8,
         /// the variable compiles to a single instruction
@@ -183,7 +209,7 @@ pub const Type = union(enum(u8)) {
 };
 
 pub const Namespace = struct {
-    decls: std.StringHashMapUnmanaged(Symbol),
+    decls: std.StringHashMapUnmanaged(DeclSymbol),
 
     pub const Index = enum(u32) {
         top,
@@ -259,7 +285,7 @@ pub const Scope = struct {
         };
     }
 
-    pub fn getSymbol(base: *Scope, bgen: *const Self, ident: []const u8) ?Symbol {
+    pub fn getSymbol(base: *Scope, bgen: *Self, ident: []const u8) Error!?Symbol {
         var maybe_scope: ?*Scope = base;
 
         if (builtins.get(ident)) |symbol| {
@@ -278,7 +304,13 @@ pub const Scope = struct {
                 .container => {
                     const container = scope.cast(Container);
                     // constcast as we are returning an immutable value and never mutating it in between
-                    return @constCast(bgen).getNamespace(container.namespace).decls.get(ident);
+                    const decl_symbol = bgen.getNamespace(container.namespace).decls.get(ident) orelse return null;
+                    if (decl_symbol == .analysing) {
+                        // TODO: make better circular reference error message
+                        try bgen.emitError(.{ .direct_msg = "Circular reference" }, bgen.ast.nodeSpan(decl_symbol.analysing));
+                        return null;
+                    }
+                    return decl_symbol.toSymbol(bgen, scope);
                 },
             }
 
@@ -397,6 +429,7 @@ fn addType(s: *Self, t: Type) error{OutOfMemory}!Type.Ref {
 }
 
 fn typesEql(s: *Self, a: Type.Ref, b: Type.Ref) bool {
+    if (a == .poison or b == .poison) return true;
     if (a.isIdx() and b.isIdx()) {
         const a_data = s.getType(a);
         const b_data = s.getType(b);
@@ -591,26 +624,47 @@ pub fn genContainerDecls(s: *Self, scope: *Scope, decls: Ast.ExtraRange) Error!N
     });
 
     const decls_map = &s.getNamespace(namespace).decls;
+    try decls_map.ensureTotalCapacity(s.gpa, decls.len());
 
     var container_scope: Scope.Container = .{
         .parent = scope,
         .namespace = namespace,
     };
 
-    try decls_map.ensureTotalCapacity(s.gpa, decls.len());
-
     // lock pointers as we have allocated enough space for all decls
     decls_map.lockPointers();
     defer decls_map.unlockPointers();
 
+    // do the first forward pass before generating the declarations
+    for (s.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
+        const decl = s.ast.getNode(decl_node);
+        switch (decl.kind) {
+            .var_decl, .func_decl => {
+                const ident = s.ast.tokenString(decl.main_token + 1);
+                const slot = decls_map.getOrPutAssumeCapacity(ident);
+                if (slot.found_existing) {
+                    try s.emitError(.{ .name_defined_multiple_times = .{
+                        .name_tok = decl.main_token + 1,
+                        .prev_def = slot.value_ptr.non_analysed.toOptional(),
+                    } }, s.ast.tokenSpan(decl.main_token + 1));
+
+                    continue;
+                }
+
+                slot.value_ptr.* = .{ .non_analysed = decl_node };
+            },
+            else => unreachable,
+        }
+    }
+
     for (s.ast.extraDataSlice(decls, Node.Index)) |decl| {
-        try s.genDecl(&container_scope.base, decl);
+        _ = try s.genDecl(&container_scope.base, decl);
     }
 
     return namespace;
 }
 
-fn genDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
+fn genDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!Symbol {
     const node = s.ast.getNode(decl);
     switch (node.kind) {
         .func_decl => return s.genFuncDecl(scope, decl),
@@ -619,10 +673,19 @@ fn genDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!void {
     }
 }
 
-fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!void {
+fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
+    assert(scope.kind == .container);
+
     const bytecode_offset = s.bytecode.items.len;
+    const constant: u32 = @intCast(s.constants.items.len);
+    const constant_slot = try s.constants.addOne(s.gpa);
 
     const decl = s.ast.getNode(node);
+
+    const container = scope.cast(Scope.Container);
+    const slot = s.getNamespace(container.namespace)
+        .decls
+        .getOrPutAssumeCapacity(s.ast.tokenString(decl.main_token + 1));
 
     const func_proto = s.ast.getNode(decl.data.node_and_node.@"0");
     const return_type = try s.genTypeExpr(scope, func_proto.data.node_and_extra.node);
@@ -673,6 +736,20 @@ fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!void {
         tok_i += 1;
     }
 
+    const symbol: Symbol = .{
+        .is_mutable = false,
+        .value = .{ .comp_value = .{ .constant = constant } },
+        .decl_node = node.toOptional(),
+        .type = try s.addType(.{
+            .func = .{
+                .return_type = return_type,
+                .params = params,
+            },
+        }),
+    };
+
+    slot.value_ptr.* = .{ .analysed = symbol };
+
     const before_stack_size = s.stack_size;
     defer s.stack_size = before_stack_size;
 
@@ -698,7 +775,14 @@ fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!void {
 
     const ident = s.ast.tokenString(decl.main_token + 1);
     const is_main_func = std.mem.eql(u8, "main", ident);
-    const constant = try s.createBytecode(bytecode_offset, s.stack_size - before_stack_size);
+
+    const bytecode_ptr = try s.constants_arena.create(Vm.Value.Func);
+    bytecode_ptr.* = .{
+        .bytecode_offset = bytecode_offset,
+        .reg_file_size = s.stack_size - before_stack_size,
+    };
+
+    constant_slot.* = bytecode_ptr;
 
     if (s.should_print_bytecode) {
         if (is_main_func) std.debug.print("entry ", .{});
@@ -716,53 +800,24 @@ fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!void {
         s.entry_fn = constant;
     }
 
-    assert(scope.kind == .container);
-    const container = scope.cast(Scope.Container);
-    const slot = s.getNamespace(container.namespace)
-        .decls
-        .getOrPutAssumeCapacity(s.ast.tokenString(decl.main_token + 1));
-
-    if (slot.found_existing) {
-        return s.emitError(.{
-            .name_defined_multiple_times = .{
-                .name_tok = decl.main_token + 1,
-                .prev_def = slot.value_ptr.decl_node,
-            },
-        }, s.ast.tokenSpan(decl.main_token + 1));
-    }
-
-    slot.value_ptr.* = .{
-        .is_mutable = false,
-        .value = .{ .constant = constant },
-        .decl_node = node.toOptional(),
-        .type = try s.addType(.{
-            .func = .{
-                .return_type = return_type,
-                .params = params,
-            },
-        }),
-    };
+    return symbol;
 }
 
-fn genContainerVarDecl(s: *Self, scope: *Scope, node: Node.Index) Error!void {
+fn genContainerVarDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
+    assert(scope.kind == .container);
+
     const decl = s.ast.getNode(node);
 
     if (s.ast.tokenTag(decl.main_token) != .keyword_let) @panic("Container level mutable variables not implemented");
 
-    assert(scope.kind == .container);
     const container = scope.cast(Scope.Container);
     const slot = s.getNamespace(container.namespace)
         .decls
         .getOrPutAssumeCapacity(s.ast.tokenString(decl.main_token + 1));
 
-    if (slot.found_existing) {
-        return s.emitError(.{
-            .name_defined_multiple_times = .{
-                .name_tok = decl.main_token + 1,
-                .prev_def = slot.value_ptr.decl_node,
-            },
-        }, s.ast.tokenSpan(decl.main_token + 1));
-    }
+    if (slot.value_ptr.* == .analysed) return slot.value_ptr.analysed;
+
+    slot.value_ptr.* = .{ .analysing = node };
 
     const initial_type, const value = try s.genCompExpr(scope, decl.data.node_and_opt.@"0");
     var var_type = initial_type;
@@ -784,12 +839,15 @@ fn genContainerVarDecl(s: *Self, scope: *Scope, node: Node.Index) Error!void {
         }
     }
 
-    slot.value_ptr.* = .{
+    const symbol: Symbol = .{
         .is_mutable = false,
         .value = .{ .comp_value = value },
         .decl_node = node.toOptional(),
         .type = var_type,
     };
+
+    slot.value_ptr.* = .{ .analysed = symbol };
+    return symbol;
 }
 
 fn genLocalVarDecl(s: *Self, scope: *Scope, decl: Node.Index, return_info: *const ReturnInfo) Error!*Scope {
@@ -889,7 +947,7 @@ fn genCompExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!struct { Type.Re
         .identifier => {
             const token_name = s.ast.tokenString(node.main_token);
 
-            const symbol = scope.getSymbol(s, token_name) orelse {
+            const symbol = try scope.getSymbol(s, token_name) orelse {
                 try s.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
                     s.ast.tokenSpan(node.main_token),
@@ -935,6 +993,11 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
         },
         .infix_op => try s.genBinOp(scope, node, return_info),
         .prefix_op => try s.genUnOp(scope, return_info, expr),
+        .member_access => {
+            const lhs_type = try s.genExpr(scope, node.data.node_and_tok.node, return_info);
+            _ = lhs_type;
+            @panic("Runtime member access not implemented yet");
+        },
         .forever => try s.genFor(scope, return_info, .none, node.data.node, .none),
         .for_cond => try s.genFor(
             scope,
@@ -961,7 +1024,7 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
             const token = s.ast.tokens.get(node.main_token);
             const name = s.ast.source[token.loc.start..token.loc.end];
 
-            const symbol = scope.getSymbol(s, name) orelse {
+            const symbol = try scope.getSymbol(s, name) orelse {
                 try s.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
                     s.ast.tokenSpan(node.main_token),
@@ -974,14 +1037,14 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
                     try s.emitOp(.load_from_reg);
                     try s.emitVal(reg);
                 },
-                .constant => |constant| {
-                    try s.emitOpWithWidth(.width32, .load_constant);
-                    try s.emitVal(constant);
-                },
                 .instr => |instr| {
                     try s.emitOp(instr);
                 },
-                .comp_value => |val| switch (symbol.type) {
+                .comp_value => |val| switch (val) {
+                    .constant => |constant| {
+                        try s.emitOpWithWidth(.width32, .load_constant);
+                        try s.emitVal(constant);
+                    },
                     .int => try s.emitIntValInstr(.load_int_imm, val.int),
                     .bool => if (val.bool) {
                         try s.emitOp(.load_true);
@@ -994,7 +1057,6 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
                         }, s.ast.tokenSpan(node.main_token));
                         return .poison;
                     },
-                    else => @panic("comp value type not implemented yet"),
                 },
             }
             return symbol.type;
@@ -1188,9 +1250,11 @@ fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Re
             return .{ .poison, 0 };
         },
 
+        .member_access => @panic("member access lvalue not implemented yet"),
+
         .identifier => {
             const ident = s.ast.tokenString(lvalue.main_token);
-            const symbol = scope.getSymbol(s, ident) orelse {
+            const symbol = try scope.getSymbol(s, ident) orelse {
                 try s.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
                     s.ast.nodeSpan(node),
@@ -1226,6 +1290,7 @@ fn genFuncCall(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: No
     const func_call = s.ast.getNode(node);
 
     const func_type = try s.genExpr(scope, func_call.data.node_and_extra.node, return_info);
+    if (func_type == .poison) return .poison;
 
     if (!func_type.isIdx() or s.types.get(func_type.toIdx()) != .func) {
         try s.emitError(
@@ -1292,10 +1357,7 @@ fn genAssignment(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: 
     const rvalue_type = try s.genExpr(scope, rvalue, return_info);
     const lvalue_type, const lvalue_reg = try s.genLvalExpr(scope, lvalue);
 
-    if (lvalue_type != .poison and
-        rvalue_type != .poison and
-        !s.typesEql(lvalue_type, rvalue_type))
-    {
+    if (!s.typesEql(lvalue_type, rvalue_type)) {
         try s.emitError(
             .{ .expected_type = .{ .expected = lvalue_type, .found = rvalue_type } },
             s.ast.nodeSpan(rvalue),
@@ -1334,7 +1396,7 @@ fn genReturn(s: *Self, scope: *Scope, node: Node.Index, return_info: *const Retu
             );
         }
     } else {
-        if (return_info.return_type != .void) {
+        if (!s.typesEql(return_info.return_type, .void)) {
             try s.emitError(
                 .{ .incompatible_return_types = .{
                     .expected = return_info.return_type,
@@ -1355,7 +1417,7 @@ fn genIfSimple(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: No
     const if_expr = s.ast.getNode(node);
     const cond_type = try s.genExpr(scope, if_expr.data.node_and_node.@"0", return_info);
 
-    if (cond_type != .bool) {
+    if (!s.typesEql(cond_type, .bool)) {
         try s.emitError(
             .{ .expected_type = .{
                 .expected = .bool,
@@ -1368,17 +1430,17 @@ fn genIfSimple(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: No
 
     const jump = try s.emitPatchedJump(.jump_if_false);
 
-    const then_type = try s.genExpr(scope, if_expr.data.node_and_node.@"1", return_info);
+    _ = try s.genExpr(scope, if_expr.data.node_and_node.@"1", return_info);
     s.patchJump(jump);
 
-    return then_type;
+    return .void;
 }
 
 fn genIfElse(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
     const if_expr = s.ast.getNode(node);
     const cond_type = try s.genExpr(scope, if_expr.data.node_and_extra.node, return_info);
 
-    if (cond_type != .bool) {
+    if (!s.typesEql(cond_type, .bool)) {
         try s.emitError(
             .{ .expected_type = .{
                 .expected = .bool,
