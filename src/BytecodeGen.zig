@@ -308,7 +308,7 @@ pub const Scope = struct {
                     if (decl_symbol == .analysing) {
                         // TODO: make better circular reference error message
                         try bgen.emitError(.{ .direct_msg = "Circular reference" }, bgen.ast.nodeSpan(decl_symbol.analysing));
-                        return null;
+                        return .nullVal(decl_symbol.analysing.toOptional());
                     }
                     return decl_symbol.toSymbol(bgen, scope);
                 },
