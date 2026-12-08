@@ -130,6 +130,16 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
             try printNode(s, writer, data.node_and_node.@"0", indent + 1);
             try printNode(s, writer, data.node_and_node.@"1", indent + 1);
         },
+        .func_call => {
+            try print(writer, ":\n", .{});
+            try printNode(s, writer, data.node_and_extra.node, indent + 1);
+            for (s.extraDataSlice(s.extraData(
+                data.node_and_extra.extra,
+                Ast.ExtraRange,
+            ), Node.Index)) |arg| {
+                try printNode(s, writer, arg, indent + 1);
+            }
+        },
         .identifier => {
             const ident = s.tokens.get(node.main_token);
             try print(writer, " `{s}`\n", .{s.source[ident.loc.start..ident.loc.end]});
