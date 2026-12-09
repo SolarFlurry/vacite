@@ -205,10 +205,9 @@ pub fn ParamsTree(
             var current_positional: usize = 0;
             var i = start;
 
-            defer if (i < args.len) {
+            diag.offender = "";
+            defer if (diag.offender.len == 0 and i < args.len) {
                 diag.offender = args[i];
-            } else {
-                diag.offender = "";
             };
 
             args_loop: while (i < args.len) : (i += 1) {
