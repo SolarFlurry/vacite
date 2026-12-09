@@ -638,27 +638,27 @@ pub fn genContainerDecls(s: *Self, scope: *Scope, decls: Ast.ExtraRange) Error!N
     // do the first forward pass before generating the declarations
     for (s.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
         const decl = s.ast.getNode(decl_node);
-        switch (decl.kind) {
-            .var_decl, .func_decl => {
-                const ident = s.ast.tokenString(decl.main_token + 1);
-                const slot = decls_map.getOrPutAssumeCapacity(ident);
-                if (slot.found_existing) {
-                    try s.emitError(.{ .name_defined_multiple_times = .{
-                        .name_tok = decl.main_token + 1,
-                        .prev_def = slot.value_ptr.non_analysed.toOptional(),
-                    } }, s.ast.tokenSpan(decl.main_token + 1));
+        assert(decl.kind == .var_decl or decl.kind == .func_decl);
 
-                    continue;
-                }
+        const ident = s.ast.tokenString(decl.main_token + 1);
+        const slot = decls_map.getOrPutAssumeCapacity(ident);
+        if (slot.found_existing) {
+            try s.emitError(.{ .name_defined_multiple_times = .{
+                .name_tok = decl.main_token + 1,
+                .prev_def = slot.value_ptr.non_analysed.toOptional(),
+            } }, s.ast.tokenSpan(decl.main_token + 1));
 
-                slot.value_ptr.* = .{ .non_analysed = decl_node };
-            },
-            else => unreachable,
+            continue;
         }
+
+        slot.value_ptr.* = .{ .non_analysed = decl_node };
     }
 
-    for (s.ast.extraDataSlice(decls, Node.Index)) |decl| {
-        _ = try s.genDecl(&container_scope.base, decl);
+    for (s.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
+        const decl = s.ast.getNode(decl_node);
+        if (decl.kind == .func_decl) {
+            try s.genFuncBody(&container_scope.base, decl_node);
+        }
     }
 
     return namespace;
@@ -667,73 +667,34 @@ pub fn genContainerDecls(s: *Self, scope: *Scope, decls: Ast.ExtraRange) Error!N
 fn genDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!Symbol {
     const node = s.ast.getNode(decl);
     switch (node.kind) {
-        .func_decl => return s.genFuncDecl(scope, decl),
+        .func_decl => return s.genFuncProto(scope, s.ast.getNode(decl).data.node_and_node.@"0"),
         .var_decl => return s.genContainerVarDecl(scope, decl),
         else => unreachable,
     }
 }
 
-fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
+fn genFuncProto(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
     assert(scope.kind == .container);
 
-    const bytecode_offset = s.bytecode.items.len;
     const constant: u32 = @intCast(s.constants.items.len);
-    const constant_slot = try s.constants.addOne(s.gpa);
+    _ = try s.constants.addOne(s.gpa);
 
-    const decl = s.ast.getNode(node);
+    const proto = s.ast.getNode(node);
 
     const container = scope.cast(Scope.Container);
     const slot = s.getNamespace(container.namespace)
         .decls
-        .getOrPutAssumeCapacity(s.ast.tokenString(decl.main_token + 1));
+        .getOrPutAssumeCapacity(s.ast.tokenString(proto.main_token + 1));
 
-    const func_proto = s.ast.getNode(decl.data.node_and_node.@"0");
-    const return_type = try s.genTypeExpr(scope, func_proto.data.node_and_extra.node);
+    const return_type = try s.genTypeExpr(scope, proto.data.node_and_extra.node);
 
-    const block = decl.data.node_and_node.@"1";
-
-    const return_info: ReturnInfo = .{
-        .return_type = return_type,
-        .return_type_node = func_proto.data.node_and_extra.node,
-    };
-
-    const params_range = s.ast.extraData(func_proto.data.node_and_extra.extra, Ast.ExtraRange);
+    const params_range = s.ast.extraData(proto.data.node_and_extra.extra, Ast.ExtraRange);
     const num_of_params = params_range.len();
     const params_start, const params = try s.reserveExtra(num_of_params);
 
-    var new_scope = scope;
-    var tok_i = func_proto.main_token + 3;
     for (s.ast.extraDataSlice(params_range, Node.Index), 0..) |param_type_node, i| {
-        const param_name = s.ast.tokenString(tok_i);
         const param_type = try s.genTypeExpr(scope, param_type_node);
-
         _ = s.setExtra(params_start + i, param_type);
-
-        const param_reg = -(@sizeOf(Vm.StackFrameHeader) / @sizeOf(usize) + @as(i7, @intCast(num_of_params - i)));
-
-        const local_scope = try s.scope_arena.create(Scope.LocalVar);
-        local_scope.* = .{
-            .ident = param_name,
-            .parent = new_scope,
-            .symbol = .{
-                .is_mutable = false,
-                .value = .{ .reg = param_reg },
-                .type = param_type,
-                .decl_node = .none,
-            },
-        };
-
-        new_scope = &local_scope.base;
-
-        while (true) {
-            switch (s.ast.tokenTag(tok_i)) {
-                .eof, .r_paren, .comma => break,
-                else => {},
-            }
-            tok_i += 1;
-        }
-
-        tok_i += 1;
     }
 
     const symbol: Symbol = .{
@@ -750,18 +711,79 @@ fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
 
     slot.value_ptr.* = .{ .analysed = symbol };
 
+    return symbol;
+}
+
+fn genFuncBody(s: *Self, scope: *Scope, node: Node.Index) Error!void {
+    assert(scope.kind == .container);
+
     const before_stack_size = s.stack_size;
     defer s.stack_size = before_stack_size;
 
-    const body_type = try s.genBlock(new_scope, block, &return_info);
+    const decl = s.ast.getNode(node);
+    assert(decl.kind == .func_decl);
 
+    const func_proto = s.ast.getNode(decl.data.node_and_node.@"0");
+
+    const container = scope.cast(Scope.Container);
+    const slot = s.getNamespace(container.namespace)
+        .decls
+        .getOrPutAssumeCapacity(s.ast.tokenString(decl.main_token + 1));
+
+    if (slot.value_ptr.* != .analysed) _ = try s.genFuncProto(scope, decl.data.node_and_node.@"0");
+    assert(slot.value_ptr.* == .analysed);
+
+    const func_type = s.getType(slot.value_ptr.analysed.type);
+    assert(func_type == .func);
+
+    const num_of_params = func_type.func.params.len();
+    var new_scope = scope;
+
+    var tok_i = func_proto.main_token + 3;
+    for (s.extraDataSlice(func_type.func.params, Type.Ref), 0..) |param_type, i| {
+        const param_reg: i8 = -(@sizeOf(Vm.StackFrameHeader) / @sizeOf(usize) + @as(i8, @intCast(num_of_params - i)));
+
+        const local_scope = try s.scope_arena.create(Scope.LocalVar);
+
+        local_scope.* = .{
+            .ident = s.ast.tokenString(tok_i),
+            .parent = new_scope,
+            .symbol = .{
+                .is_mutable = false,
+                .decl_node = .none,
+                .type = param_type,
+                .value = .{ .reg = param_reg },
+            },
+        };
+
+        new_scope = &local_scope.base;
+
+        while (true) {
+            switch (s.ast.tokenTag(tok_i)) {
+                .eof, .r_paren, .comma => break,
+                else => {},
+            }
+            tok_i += 1;
+        }
+        tok_i += 1;
+    }
+
+    const constant = slot.value_ptr.analysed.value.comp_value.constant;
+    const bytecode_offset = s.bytecode.items.len;
+
+    const return_info: ReturnInfo = .{
+        .return_type = func_type.func.return_type,
+        .return_type_node = func_proto.data.node_and_extra.node,
+    };
+
+    const body_type = try s.genBlock(new_scope, decl.data.node_and_node.@"1", &return_info);
     if (!s.typesEql(body_type, .noreturn)) {
-        if (s.typesEql(return_type, .void)) {
+        if (s.typesEql(func_type.func.return_type, .void)) {
             try s.emitOp(.func_return);
         } else {
             try s.emitError(
                 .{ .non_void_implicit_return = .{
-                    .return_type = return_type,
+                    .return_type = func_type.func.return_type,
                     .return_type_node = func_proto.data.node_and_extra.node,
                 } },
                 s.ast.nodeSpan(node),
@@ -769,20 +791,10 @@ fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
         }
     }
 
-    if (s.last_emitted.instr != .func_return) {
-        try s.emitOp(.func_return);
-    }
+    if (s.last_emitted.instr != .func_return) try s.emitOp(.func_return);
 
     const ident = s.ast.tokenString(decl.main_token + 1);
     const is_main_func = std.mem.eql(u8, "main", ident);
-
-    const bytecode_ptr = try s.constants_arena.create(Vm.Value.Func);
-    bytecode_ptr.* = .{
-        .bytecode_offset = bytecode_offset,
-        .reg_file_size = s.stack_size - before_stack_size,
-    };
-
-    constant_slot.* = bytecode_ptr;
 
     if (s.should_print_bytecode) {
         if (is_main_func) std.debug.print("entry ", .{});
@@ -796,11 +808,15 @@ fn genFuncDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
         std.debug.print("\n", .{});
     }
 
-    if (is_main_func) {
-        s.entry_fn = constant;
-    }
+    if (is_main_func) s.entry_fn = constant;
 
-    return symbol;
+    const bytecode_ptr = try s.constants_arena.create(Vm.Value.Func);
+    bytecode_ptr.* = .{
+        .bytecode_offset = bytecode_offset,
+        .reg_file_size = s.stack_size - before_stack_size,
+    };
+
+    s.constants.items[constant] = bytecode_ptr;
 }
 
 fn genContainerVarDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
