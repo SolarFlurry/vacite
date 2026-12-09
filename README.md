@@ -12,7 +12,8 @@ Vacite attempts to fix this with an approach similar to TypeScript, as well as a
 languages, where all values have to have a definite type.
 
 This removes a huge number of bugs, as type errors are now checked at compile time, and not at
-runtime where bugs could go unidentified easily.
+runtime where bugs could go unidentified easily. This also has the side effect of making the
+language more performant, as types do not need to be constantly checked during runtime.
 
 ## Building from source
 
