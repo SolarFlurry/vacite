@@ -133,15 +133,34 @@ pub fn emitError(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
 
 pub fn typesEql(c: *Compile, a: Type.Ref, b: Type.Ref) bool {
     if (a == .poison or b == .poison) return true;
+    if (a == b) return true;
+
     if (a.isIdx() and b.isIdx()) {
         const a_data = c.getType(a);
         const b_data = c.getType(b);
 
-        // TODO: non-atomic type equality
-        _ = a_data;
-        _ = b_data;
+        if (@backingInt(a_data) != @backingInt(b_data)) return false;
+
+        switch (a_data) {
+            .func => |a_func| {
+                const b_func = b_data.func;
+                if (a_func.params.len() != b_func.params.len()) return false;
+                if (!c.typesEql(a_func.return_type, b_func.return_type)) return false;
+
+                for (
+                    c.extraDataSlice(a_func.params, Type.Ref),
+                    c.extraDataSlice(b_func.params, Type.Ref),
+                ) |a_param, b_param| {
+                    if (!c.typesEql(a_param, b_param)) return false;
+                }
+
+                return true;
+            },
+            else => {},
+        }
     }
-    return a == b;
+
+    return false;
 }
 
 pub fn funcType(c: *Compile, ret_type: Type.Ref, params_slice: []const Type.Ref) Allocator.Error!Type.Ref {
@@ -287,19 +306,42 @@ pub const Type = union(enum(u8)) {
             return @backingInt(ref) >= static_len;
         }
 
-        pub fn toString(t: Ref) []const u8 {
-            switch (t) {
-                .int => return "int",
-                .real => return "real",
-                .bool => return "bool",
-                .str => return "str",
-                .type => return "type",
-                .void => return "void",
-                .noreturn => return "noreturn",
-                .poison => return "poison",
-                else => return "(unknown)",
-            }
+        pub fn fmt(ref: Ref, c: *const Compile) Formatter {
+            return .{
+                .item = ref,
+                .ctx = c,
+            };
         }
+
+        pub const Formatter = struct {
+            item: Ref,
+            ctx: *const Compile,
+
+            pub fn format(f: Formatter, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+                const c = f.ctx;
+                switch (f.item) {
+                    .int => try writer.writeAll("int"),
+                    .real => try writer.writeAll("real"),
+                    .bool => try writer.writeAll("bool"),
+                    .str => try writer.writeAll("str"),
+                    .type => try writer.writeAll("type"),
+                    .void => try writer.writeAll("void"),
+                    .noreturn => try writer.writeAll("noreturn"),
+                    .poison => try writer.writeAll("poison"),
+                    _ => |idx| switch (c.getType(idx)) {
+                        .func => |func| {
+                            try writer.writeByte('(');
+                            for (c.extraDataSlice(func.params, Type.Ref), 0..) |param_type, i| {
+                                if (i > 0) try writer.writeAll(", ");
+                                try param_type.fmt(c).format(writer);
+                            }
+                            try writer.print(") -> {f}", .{func.return_type.fmt(c)});
+                        },
+                        else => try writer.writeAll("(unknown)"),
+                    },
+                }
+            }
+        };
     };
 
     /// an index into `types_extra`
@@ -467,7 +509,7 @@ fn addExtra(c: *Compile, value: anytype) Allocator.Error!Type.ExtraIndex {
     return c.setExtra(c.types_extra.items.len - 1, value);
 }
 
-fn extraDataSlice(c: *Compile, range: Type.Range, T: type) []T {
+fn extraDataSlice(c: *const Compile, range: Type.Range, T: type) []T {
     return @ptrCast(c.types_extra.items[@backingInt(range.start)..@backingInt(range.end)]);
 }
 
@@ -491,7 +533,7 @@ const ReturnInfo = struct {
     };
 };
 
-fn getType(c: *Compile, t: Type.Ref) Type {
+fn getType(c: *const Compile, t: Type.Ref) Type {
     assert(t.isIdx());
     return c.types.get(@backingInt(t) - Type.Ref.static_len);
 }

@@ -72,7 +72,6 @@ pub const Diagnostic = struct {
             expected: Token.Tag,
             prev: TokenIndex,
         },
-        no_main_func: void,
         incompatible_op_types: struct {
             lhs: Node.Index,
             lhs_type: Type.Ref,
@@ -119,10 +118,10 @@ pub const Diagnostic = struct {
     pub fn write(
         s: *const Diagnostic,
         arena: std.mem.Allocator,
-        compile: *const Compile,
+        c: *const Compile,
         writer: *std.Io.Writer,
     ) error{ WriteFailed, OutOfMemory }!void {
-        const ast = &compile.ast;
+        const ast = &c.ast;
 
         var labels_buffer: [4]Label = undefined;
         var labels: std.ArrayList(Label) = .initBuffer(&labels_buffer);
@@ -152,55 +151,54 @@ pub const Diagnostic = struct {
                     .span = ast.tokenSpan(d.prev),
                 });
             },
-            .no_main_func => try print(writer, "No 'main' function\n", .{}),
             .incompatible_op_types => |d| {
-                const lhs_type_string = d.lhs_type.toString();
-                const rhs_type_string = d.rhs_type.toString();
+                const lhs_type_fmt = d.lhs_type.fmt(c);
+                const rhs_type_fmt = d.rhs_type.fmt(c);
 
-                try print(writer, "Incompatible types <r>{s}<0> and <r>{s}<0>\n", .{ lhs_type_string, rhs_type_string });
+                try print(writer, "Incompatible types <r>{f}<0> and <r>{f}<0>\n", .{ lhs_type_fmt, rhs_type_fmt });
 
                 const lhs_span = ast.nodeSpan(d.lhs);
                 const rhs_span = ast.nodeSpan(d.rhs);
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "LHS has type <r>{s}<0>", .{lhs_type_string}),
+                    .message = try printA(arena, "LHS has type <r>{f}<0>", .{lhs_type_fmt}),
                     .span = lhs_span,
                 });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "RHS has type <r>{s}<0>", .{rhs_type_string}),
+                    .message = try printA(arena, "RHS has type <r>{f}<0>", .{rhs_type_fmt}),
                     .span = rhs_span,
                 });
             },
             .expected_type => |d| {
-                try print(writer, "Expected type <r>{s}<0>, found <r>{s}<0>\n", .{ d.expected.toString(), d.found.toString() });
+                try print(writer, "Expected type <r>{f}<0>, found <r>{f}<0>\n", .{ d.expected.fmt(c), d.found.fmt(c) });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "This value has type <r>{s}<0>", .{d.found.toString()}),
+                    .message = try printA(arena, "This value has type <r>{f}<0>", .{d.found.fmt(c)}),
                     .span = s.span,
                 });
             },
             .incompatible_return_types => |d| {
-                const expected_string = d.expected.toString();
-                const found_string = d.found.toString();
+                const expected_fmt = d.expected.fmt(c);
+                const found_fmt = d.found.fmt(c);
 
-                try print(writer, "Incompatible return types <r>{s}<0> and <r>{s}<0>\n", .{ expected_string, found_string });
+                try print(writer, "Incompatible return types <r>{f}<0> and <r>{f}<0>\n", .{ expected_fmt, found_fmt });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "Return type is <r>{s}<0>", .{expected_string}),
+                    .message = try printA(arena, "Return type is <r>{f}<0>", .{expected_fmt}),
                     .span = ast.nodeSpan(d.return_type_node),
                 });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "Return value has type <r>{s}<0>", .{found_string}),
+                    .message = try printA(arena, "Return value has type <r>{f}<0>", .{found_fmt}),
                     .span = s.span,
                 });
             },
             .incompatible_if_branch_types => |d| {
-                const then_string = d.then_type.toString();
-                const else_string = d.else_type.toString();
+                const then_fmt = d.then_type.fmt(c);
+                const else_fmt = d.else_type.fmt(c);
 
-                try print(writer, "`if` and `else` have incompatible types <r>{s}<0> and <r>{s}<0>\n", .{ then_string, else_string });
+                try print(writer, "`if` and `else` have incompatible types <r>{f}<0> and <r>{f}<0>\n", .{ then_fmt, else_fmt });
 
                 labels.appendAssumeCapacity(.{
                     .message = try printA(arena, "Incompatible branches of this `if`", .{}),
@@ -208,38 +206,38 @@ pub const Diagnostic = struct {
                 });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "`if` branch has type <r>{s}<0>", .{then_string}),
+                    .message = try printA(arena, "`if` branch has type <r>{f}<0>", .{then_fmt}),
                     .span = ast.nodeSpan(d.then),
                 });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "`else` branch has type <r>{s}<0>", .{else_string}),
+                    .message = try printA(arena, "`else` branch has type <r>{f}<0>", .{else_fmt}),
                     .span = ast.nodeSpan(d.@"else"),
                 });
             },
             .expected_type_because => |d| {
-                const expected_string = d.expected.toString();
-                const found_string = d.found.toString();
+                const expected_fmt = d.expected.fmt(c);
+                const found_fmt = d.found.fmt(c);
 
-                try print(writer, "Expected type <r>{s}<0>, found <r>{s}<0>\n", .{ expected_string, found_string });
+                try print(writer, "Expected type <r>{f}<0>, found <r>{f}<0>\n", .{ expected_fmt, found_fmt });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "Expected <r>{s}<0> due to this", .{expected_string}),
+                    .message = try printA(arena, "Expected <r>{f}<0> due to this", .{expected_fmt}),
                     .span = ast.nodeSpan(d.because),
                 });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "This has type <r>{s}<0>", .{found_string}),
+                    .message = try printA(arena, "This has type <r>{f}<0>", .{found_fmt}),
                     .span = s.span,
                 });
             },
             .expected_fn_type => |d| {
-                const found_string = d.found.toString();
+                const found_fmt = d.found.fmt(c);
 
-                try print(writer, "Expected a function, got value of type <r>{s}<0>\n", .{found_string});
+                try print(writer, "Expected a function, got value of type <r>{f}<0>\n", .{found_fmt});
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "Value has type <r>{s}<0>", .{found_string}),
+                    .message = try printA(arena, "Value has type <r>{f}<0>", .{found_fmt}),
                     .span = s.span,
                 });
             },
@@ -260,11 +258,11 @@ pub const Diagnostic = struct {
                 });
             },
             .non_void_implicit_return => |d| {
-                const return_type_string = d.return_type.toString();
-                try print(writer, "Function with non-void return type <r>{s}<0> implicitly returns\n", .{return_type_string});
+                const return_type_fmt = d.return_type.fmt(c);
+                try print(writer, "Function with non-void return type <r>{f}<0> implicitly returns\n", .{return_type_fmt});
 
                 labels.appendAssumeCapacity(.{
-                    .message = try printA(arena, "Return type is <r>{s}<0>", .{return_type_string}),
+                    .message = try printA(arena, "Return type is <r>{f}<0>", .{return_type_fmt}),
                     .span = ast.nodeSpan(d.return_type_node),
                 });
                 labels.appendAssumeCapacity(.{

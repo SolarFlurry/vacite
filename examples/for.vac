@@ -1,4 +1,8 @@
-func main() int {
+func main() void {
+    iter();
+}
+
+func iter() int {
     let iters = 1000000;
     var i = 0;
     for i < iters {

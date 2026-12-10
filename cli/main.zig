@@ -125,46 +125,48 @@ fn run(
 
     _ = try file.readPositionalAll(io, file_contents, 0);
 
-    var diags: Diagnostics = .init(gpa);
-    defer diags.deinit();
+    var start_fn: u32 = undefined;
+    var vm = vm: {
+        var diags: Diagnostics = .init(gpa);
+        defer diags.deinit();
 
-    var compile: Compile = .init(gpa, &diags, debug_flags.bytecode);
-    defer compile.deinit();
+        var compile: Compile = .init(gpa, &diags, debug_flags.bytecode);
+        defer compile.deinit();
 
-    compile.parse(file_contents) catch |err| {
-        if (err != error.ParseError) return err;
-        try diags.reportAll(&compile, writer);
-        return;
-    };
+        compile.parse(file_contents) catch |err| {
+            if (err != error.ParseError) return err;
+            try diags.reportAll(&compile, writer);
+            return;
+        };
 
-    if (debug_flags.tokens) try debug.debugTokens(&compile.ast);
-    if (debug_flags.ast) try debug.debugAst(&compile.ast);
+        if (debug_flags.tokens) try debug.debugTokens(&compile.ast);
+        if (debug_flags.ast) try debug.debugAst(&compile.ast);
 
-    const maybe_main_func = try compile.getSymbol("main");
-    if (maybe_main_func) |main_func| {
-        const expected_main_type = try compile.funcType(.void, &.{});
-        if (!compile.typesEql(main_func.type, expected_main_type)) {
-            try compile.emitError(
-                .{ .expected_type = .{
-                    .expected = expected_main_type,
-                    .found = main_func.type,
-                } },
-                compile.ast.nodeSpan(main_func.decl_node.toOptional().?),
-            );
+        const maybe_main_func = try compile.getSymbol("main");
+        if (maybe_main_func) |main_func| {
+            start_fn = main_func.value.comp_value.constant;
+            const expected_main_type = try compile.funcType(.void, &.{});
+            if (!compile.typesEql(main_func.type, expected_main_type)) {
+                try compile.emitError(
+                    .{ .expected_type = .{
+                        .expected = expected_main_type,
+                        .found = main_func.type,
+                    } },
+                    compile.ast.nodeSpan(main_func.decl_node.toOptional().?),
+                );
+            }
+        } else {
+            try compile.emitError(.{ .direct_msg = "No `main` entry point function" }, .{ .start = 0, .end = 0 });
         }
-    } else {
-        try compile.emitError(.{ .direct_msg = "No `main` entry point function" }, .{ .start = 0, .end = 0 });
-    }
 
-    var vm = compile.toBytecode() catch |err| {
-        if (err != error.SemaError) return err;
-        try diags.reportAll(&compile, writer);
-        return;
+        break :vm compile.toBytecode() catch |err| {
+            if (err != error.SemaError) return err;
+            try diags.reportAll(&compile, writer);
+            return;
+        };
     };
-
-    compile.deinit();
 
     defer vm.deinit();
 
-    try vm.run(writer, maybe_main_func.?.value.comp_value.constant);
+    try vm.run(writer, start_fn);
 }
