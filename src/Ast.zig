@@ -243,8 +243,8 @@ pub fn nodeSpan(s: *const Ast, node: Node.Index) Span {
 
 /// returns the `Span` of the first line of an inner `Span`
 pub fn getLine(s: *const Ast, span: Span) Span {
-    var line_start: usize = span.start;
-    var line_end: usize = span.start;
+    var line_start = span.start;
+    var line_end = span.start;
     while (line_start > 0 and s.source[line_start - 1] != '\n') line_start -= 1;
     while (line_end < s.source.len and s.source[line_end] != '\n') line_end += 1;
 

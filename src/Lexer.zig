@@ -3,9 +3,9 @@ const std = @import("std");
 const Self = @This();
 
 source: [:0]const u8,
-index: usize,
+index: u32,
 
-pub const Span = struct { start: usize, end: usize };
+pub const Span = struct { start: u32, end: u32 };
 
 pub const Token = struct {
     tag: Tag,
