@@ -1,32 +1,34 @@
 const std = @import("std");
+const Arena = std.heap.ArenaAllocator;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 
-const Ast = @import("Ast.zig");
+const debug = @import("debug.zig");
+const vacite = @import("root.zig");
+const Ast = vacite.Ast;
+const Vm = vacite.Vm;
+const Diagnostics = vacite.Diagnostics;
+const Parser = vacite.Parser;
 const Node = Ast.Node;
 const TokenIndex = Ast.TokenIndex;
-const debug = @import("debug.zig");
-const Diagnostics = @import("Diagnostics.zig");
 const Diagnostic = Diagnostics.Diagnostic;
-const Lexer = @import("Lexer.zig");
-const Span = Lexer.Span;
-const Token = Lexer.Token;
-const Vm = @import("Vm.zig");
+const Span = vacite.Lexer.Span;
+const Token = vacite.Lexer.Token;
 const Opcode = Vm.Opcode;
 
-pub const Error = Allocator.Error || error{ GenError, WriteFailed };
+pub const Error = Allocator.Error || std.Io.Writer.Error;
 
-const Self = @This();
+const Compile = @This();
 
+diags: *Diagnostics,
+ast: Ast,
 gpa: Allocator,
 /// the allocator used to store the scopes
-scope_arena: Allocator,
+scope_arena: Arena,
 /// the allocator used to store constant Bytecode and strings
-constants_arena: Allocator,
+constants_arena: Arena,
 /// the array of pointers to constants allocated in `constants_arena`
 constants: std.ArrayList(*const anyopaque),
-/// the index into `constants` of the entry point function
-entry_fn: ?usize,
 /// the in progress bytecode emitted
 bytecode: std.ArrayList(u8),
 /// the types constructed
@@ -45,8 +47,113 @@ last_emitted: struct {
     .instr = .call,
     .idx = 0,
 },
-ast: *const Ast,
-diagnositcs: *Diagnostics,
+
+pub fn init(
+    gpa: Allocator,
+    diags: *Diagnostics,
+    should_print_bytecode: bool,
+) Compile {
+    const scope_arena: Arena = .init(std.heap.page_allocator);
+    const constants_arena: Arena = .init(std.heap.page_allocator);
+
+    return .{
+        .ast = undefined,
+        .gpa = gpa,
+        .diags = diags,
+        .scope_arena = scope_arena,
+        .constants_arena = constants_arena,
+        .stack_size = 0,
+        .allocated_regs = 0,
+        .bytecode = .empty,
+        .types = .empty,
+        .types_extra = .empty,
+        .namespaces = .empty,
+        .constants = .empty,
+        .should_print_bytecode = should_print_bytecode,
+    };
+}
+
+pub fn deinit(c: *Compile) void {
+    c.types.deinit(c.gpa);
+    c.bytecode.deinit(c.gpa);
+    c.constants.deinit(c.gpa);
+    c.types_extra.deinit(c.gpa);
+
+    c.ast.deinit(c.gpa);
+
+    for (c.namespaces.items) |*namespace| {
+        namespace.decls.deinit(c.gpa);
+    }
+    c.namespaces.deinit(c.gpa);
+}
+
+pub fn parse(compile: *Compile, source: [:0]const u8) (Parser.Error || Error)!void {
+    compile.ast = try .parse(compile.gpa, source, compile.diags);
+    try compile.genBytecode();
+}
+
+/// Must be called after `parse`. It is recommended to call `deinit` right after
+/// this as `compile` is not used in `Vm`
+pub fn toBytecode(compile: *Compile) error{ SemaError, OutOfMemory }!Vm {
+    const gpa = compile.gpa;
+    if (compile.diags.diagnostics.len > 0) return error.SemaError;
+
+    const vm: Vm = .{
+        .arena = compile.constants_arena,
+        .constants = try compile.constants.toOwnedSlice(gpa),
+        .gpa = gpa,
+        .stack = .empty,
+        .instrs = try compile.bytecode.toOwnedSlice(gpa),
+        .fp = 0,
+        .pc = 0,
+        .acc = undefined,
+    };
+
+    errdefer {
+        gpa.free(vm.constants);
+        gpa.free(vm.instrs);
+    }
+
+    return vm;
+}
+
+pub fn getSymbol(c: *Compile, ident: []const u8) Error!?Symbol {
+    var root_scope: Scope.Root = .{};
+    var top_scope: Scope.Container = .{
+        .parent = &root_scope.base,
+        .namespace = .top,
+    };
+
+    return top_scope.base.getSymbol(c, ident);
+}
+
+pub fn emitError(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
+    try c.diags.add(.{ .data = data, .span = span, .level = .@"error" });
+}
+
+pub fn typesEql(c: *Compile, a: Type.Ref, b: Type.Ref) bool {
+    if (a == .poison or b == .poison) return true;
+    if (a.isIdx() and b.isIdx()) {
+        const a_data = c.getType(a);
+        const b_data = c.getType(b);
+
+        // TODO: non-atomic type equality
+        _ = a_data;
+        _ = b_data;
+    }
+    return a == b;
+}
+
+pub fn funcType(c: *Compile, ret_type: Type.Ref, params_slice: []const Type.Ref) Allocator.Error!Type.Ref {
+    const params_start, const params = try c.reserveExtra(@intCast(params_slice.len));
+
+    for (params_slice, 0..) |param_type, i| _ = c.setExtra(params_start + i, param_type);
+
+    return c.addType(.{ .func = .{
+        .return_type = ret_type,
+        .params = params,
+    } });
+}
 
 pub const SizedInt = union(enum) {
     i8: i8,
@@ -54,8 +161,8 @@ pub const SizedInt = union(enum) {
     i32: i32,
     i64: i64,
 
-    pub fn fromTok(bgen: *const Self, tok_i: TokenIndex) SizedInt {
-        const token_str = bgen.ast.tokenString(tok_i);
+    pub fn fromTok(c: *const Compile, tok_i: TokenIndex) SizedInt {
+        const token_str = c.ast.tokenString(tok_i);
 
         // if the lexer correctly tokenises, then the string should be a valid integer (unless overflow)
         const int = std.fmt.parseInt(i64, token_str, 10) catch unreachable;
@@ -86,14 +193,14 @@ pub const CompVal = union(enum) {
 pub const DeclSymbol = union(enum) {
     analysed: Symbol,
     non_analysed: Node.Index,
-    /// This decl is currently under analysis. Used to find recursive references
+    /// This decl is currently under analysic. Used to find recursive references
     analysing: Node.Index,
 
     /// assumes `decl_symbol` is not `.analysing`
-    pub fn toSymbol(decl_symbol: DeclSymbol, bgen: *Self, scope: *Scope) Error!?Symbol {
+    pub fn toSymbol(decl_symbol: DeclSymbol, c: *Compile, scope: *Scope) Error!?Symbol {
         switch (decl_symbol) {
             .analysed => |d| return d,
-            .non_analysed => |d| return try bgen.genDecl(scope, d),
+            .non_analysed => |d| return try c.genDecl(scope, d),
             .analysing => unreachable,
         }
     }
@@ -215,9 +322,9 @@ pub const Namespace = struct {
         top,
         _,
 
-        pub fn addSymbol(s: Index, bgen: *Self, name: []const u8, symbol: Symbol) Allocator.Error!void {
-            const namespace = bgen.getNamespace(s);
-            try namespace.decls.put(bgen.gpa, name, symbol);
+        pub fn addSymbol(s: Index, c: *Compile, name: []const u8, symbol: Symbol) Allocator.Error!void {
+            const namespace = c.getNamespace(s);
+            try namespace.decls.put(c.gpa, name, symbol);
         }
     };
 };
@@ -285,7 +392,7 @@ pub const Scope = struct {
         };
     }
 
-    pub fn getSymbol(base: *Scope, bgen: *Self, ident: []const u8) Error!?Symbol {
+    pub fn getSymbol(base: *Scope, c: *Compile, ident: []const u8) Error!?Symbol {
         var maybe_scope: ?*Scope = base;
 
         if (builtins.get(ident)) |symbol| {
@@ -304,13 +411,13 @@ pub const Scope = struct {
                 .container => {
                     const container = scope.cast(Container);
                     // constcast as we are returning an immutable value and never mutating it in between
-                    const decl_symbol = bgen.getNamespace(container.namespace).decls.get(ident) orelse return null;
+                    const decl_symbol = c.getNamespace(container.namespace).decls.get(ident) orelse return null;
                     if (decl_symbol == .analysing) {
                         // TODO: make better circular reference error message
-                        try bgen.emitError(.{ .direct_msg = "Circular reference" }, bgen.ast.nodeSpan(decl_symbol.analysing));
+                        try c.emitError(.{ .direct_msg = "Circular reference" }, c.ast.nodeSpan(decl_symbol.analysing));
                         return .nullVal(decl_symbol.analysing.toOptional());
                     }
-                    return decl_symbol.toSymbol(bgen, scope);
+                    return decl_symbol.toSymbol(c, scope);
                 },
             }
 
@@ -321,30 +428,30 @@ pub const Scope = struct {
     }
 };
 
-fn addExtraStruct(s: *Self, value: anytype) Allocator.Error!Type.ExtraIndex {
+fn addExtraStruct(c: *Compile, value: anytype) Allocator.Error!Type.ExtraIndex {
     const type_info = @typeInfo(@TypeOf(value)).@"struct";
 
-    const result = s.types_extra.items.len;
+    const result = c.types_extra.items.len;
 
     inline for (type_info.field_names) |field_name| {
-        _ = try s.addExtra(@field(value, field_name));
+        _ = try c.addExtra(@field(value, field_name));
     }
 
     return @fromBackingInt(@intCast(result));
 }
 
 /// returns the starting index into the reserved space and the range of that area
-fn reserveExtra(s: *Self, amount: u32) Allocator.Error!struct { u32, Type.Range } {
-    const result: u32 = @intCast(s.types_extra.items.len);
-    _ = try s.types_extra.addManyAsSlice(s.gpa, amount);
+fn reserveExtra(c: *Compile, amount: u32) Allocator.Error!struct { u32, Type.Range } {
+    const result: u32 = @intCast(c.types_extra.items.len);
+    _ = try c.types_extra.addManyAsSlice(c.gpa, amount);
     return .{
         result,
         .{ .start = @fromBackingInt(result), .end = @fromBackingInt(result + amount) },
     };
 }
 
-fn setExtra(s: *Self, idx: usize, value: anytype) Type.ExtraIndex {
-    s.types_extra.items[idx] = switch (@TypeOf(value)) {
+fn setExtra(c: *Compile, idx: usize, value: anytype) Type.ExtraIndex {
+    c.types_extra.items[idx] = switch (@TypeOf(value)) {
         Type.ExtraIndex,
         Type.Ref,
         => @backingInt(value),
@@ -352,59 +459,26 @@ fn setExtra(s: *Self, idx: usize, value: anytype) Type.ExtraIndex {
         => value,
         else => @compileError("not acceptable type for extra"),
     };
-    return @fromBackingInt(@intCast(s.types_extra.items.len - 1));
+    return @fromBackingInt(@intCast(c.types_extra.items.len - 1));
 }
 
-fn addExtra(s: *Self, value: anytype) Allocator.Error!Type.ExtraIndex {
-    _ = try s.types_extra.addOne(s.gpa);
-    return s.setExtra(s.types_extra.items.len - 1, value);
+fn addExtra(c: *Compile, value: anytype) Allocator.Error!Type.ExtraIndex {
+    _ = try c.types_extra.addOne(c.gpa);
+    return c.setExtra(c.types_extra.items.len - 1, value);
 }
 
-fn extraDataSlice(s: *Self, range: Type.Range, T: type) []T {
-    return @ptrCast(s.types_extra.items[@backingInt(range.start)..@backingInt(range.end)]);
+fn extraDataSlice(c: *Compile, range: Type.Range, T: type) []T {
+    return @ptrCast(c.types_extra.items[@backingInt(range.start)..@backingInt(range.end)]);
 }
 
-fn addNamespace(s: *Self, namespace: Namespace) Allocator.Error!Namespace.Index {
-    const result = s.namespaces.items.len;
-    try s.namespaces.append(s.gpa, namespace);
+fn addNamespace(c: *Compile, namespace: Namespace) Allocator.Error!Namespace.Index {
+    const result = c.namespaces.items.len;
+    try c.namespaces.append(c.gpa, namespace);
     return @fromBackingInt(@intCast(result));
 }
 
-fn getNamespace(s: *Self, idx: Namespace.Index) *Namespace {
-    return &s.namespaces.items[@backingInt(idx)];
-}
-
-pub fn init(
-    ast: *const Ast,
-    gpa: Allocator,
-    constants_arena: Allocator,
-    scope_arena: Allocator,
-    diagnostics: *Diagnostics,
-    should_print_bytecode: bool,
-) Self {
-    return .{
-        .stack_size = 0,
-        .entry_fn = null,
-        .allocated_regs = 0,
-        .bytecode = .empty,
-        .types = .empty,
-        .types_extra = .empty,
-        .namespaces = .empty,
-        .gpa = gpa,
-        .constants = .empty,
-        .constants_arena = constants_arena,
-        .scope_arena = scope_arena,
-        .ast = ast,
-        .diagnositcs = diagnostics,
-        .should_print_bytecode = should_print_bytecode,
-    };
-}
-
-pub fn deinitNamespaces(s: *Self) void {
-    for (s.namespaces.items) |*namespace| {
-        namespace.decls.deinit(s.gpa);
-    }
-    s.namespaces.deinit(s.gpa);
+fn getNamespace(c: *Compile, idx: Namespace.Index) *Namespace {
+    return &c.namespaces.items[@backingInt(idx)];
 }
 
 const ReturnInfo = struct {
@@ -417,38 +491,25 @@ const ReturnInfo = struct {
     };
 };
 
-fn getType(s: *Self, t: Type.Ref) Type {
+fn getType(c: *Compile, t: Type.Ref) Type {
     assert(t.isIdx());
-    return s.types.get(@backingInt(t) - Type.Ref.static_len);
+    return c.types.get(@backingInt(t) - Type.Ref.static_len);
 }
 
-fn addType(s: *Self, t: Type) error{OutOfMemory}!Type.Ref {
-    const result = s.types.len;
-    try s.types.append(s.gpa, t);
+fn addType(c: *Compile, t: Type) error{OutOfMemory}!Type.Ref {
+    const result = c.types.len;
+    try c.types.append(c.gpa, t);
     return .fromIdx(result);
 }
 
-fn typesEql(s: *Self, a: Type.Ref, b: Type.Ref) bool {
-    if (a == .poison or b == .poison) return true;
-    if (a.isIdx() and b.isIdx()) {
-        const a_data = s.getType(a);
-        const b_data = s.getType(b);
-
-        // TODO: non-atomic type equality
-        _ = a_data;
-        _ = b_data;
-    }
-    return a == b;
-}
-
 /// returns the Least Upper Bound type between two types, asserting compatability
-fn commonType(s: *Self, a: Type.Ref, b: Type.Ref) Type.Ref {
+fn commonType(c: *Compile, a: Type.Ref, b: Type.Ref) Type.Ref {
     // TODO: non-atomic LUB types
     if (a == .poison or b == .poison) return .poison;
     if (a == .noreturn) return b;
     if (b == .noreturn) return a;
 
-    if (s.typesEql(a, b)) return a;
+    if (c.typesEql(a, b)) return a;
 
     if (a == .real and b == .int or
         b == .real and a == .int)
@@ -460,11 +521,11 @@ fn commonType(s: *Self, a: Type.Ref, b: Type.Ref) Type.Ref {
 }
 
 /// checks if two types can coerce into the same type
-fn typesCompat(s: *Self, a: Type.Ref, b: Type.Ref) bool {
+fn typesCompat(c: *Compile, a: Type.Ref, b: Type.Ref) bool {
     // TODO: non-atomic type compatability
     if (a == .poison or b == .poison) return true;
     if (a == .noreturn or b == .noreturn) return true;
-    if (s.typesEql(a, b)) return true;
+    if (c.typesEql(a, b)) return true;
 
     if (a == .real and b == .int or
         b == .real and a == .int)
@@ -475,31 +536,27 @@ fn typesCompat(s: *Self, a: Type.Ref, b: Type.Ref) bool {
     return false;
 }
 
-fn emitError(s: *Self, data: Diagnostic.Data, span: Span) Error!void {
-    try s.diagnositcs.add(.{ .level = .@"error", .data = data, .span = span });
-}
-
-fn addScope(s: *Self, comptime T: type, scope: T) Allocator.Error!*Scope {
-    const scope_ptr = try s.scope_arena.create(T);
+fn addScope(c: *Compile, comptime T: type, scope: T) Allocator.Error!*Scope {
+    const scope_ptr = try c.scope_arena.allocator().create(T);
     scope_ptr.* = scope;
     return &scope_ptr.base;
 }
 
-fn emitOpWithWidth(s: *Self, width: Opcode, op: Opcode.Instr) Error!void {
-    s.last_emitted = .{
+fn emitOpWithWidth(c: *Compile, width: Opcode, op: Opcode.Instr) Error!void {
+    c.last_emitted = .{
         .instr = op,
-        .idx = @intCast(s.bytecode.items.len),
+        .idx = @intCast(c.bytecode.items.len),
     };
-    try s.bytecode.append(s.gpa, @backingInt(width));
-    try s.emitOp(op);
+    try c.bytecode.append(c.gpa, @backingInt(width));
+    try c.emitOp(op);
 }
 
-fn emitOp(s: *Self, op: Opcode.Instr) Error!void {
-    s.last_emitted = .{
+fn emitOp(c: *Compile, op: Opcode.Instr) Error!void {
+    c.last_emitted = .{
         .instr = op,
-        .idx = @intCast(s.bytecode.items.len),
+        .idx = @intCast(c.bytecode.items.len),
     };
-    try s.bytecode.append(s.gpa, @backingInt(op));
+    try c.bytecode.append(c.gpa, @backingInt(op));
 }
 
 const Jump = struct {
@@ -507,22 +564,22 @@ const Jump = struct {
     instr_idx: u32,
 };
 
-fn emitJumpTo(s: *Self, op: Opcode.Instr, loc: usize) Error!void {
-    const current: i64 = @intCast(s.bytecode.items.len);
+fn emitJumpTo(c: *Compile, op: Opcode.Instr, loc: usize) Error!void {
+    const current: i64 = @intCast(c.bytecode.items.len);
     const to_idx: i64 = @intCast(loc);
     const relative: i16 = @intCast(to_idx - current);
 
-    try s.emitOpWithWidth(.width16, op);
-    try s.emitVal(relative);
+    try c.emitOpWithWidth(.width16, op);
+    try c.emitVal(relative);
 }
 
-fn emitPatchedJump(s: *Self, op: Opcode.Instr) Error!Jump {
-    const current_idx = s.bytecode.items.len;
+fn emitPatchedJump(c: *Compile, op: Opcode.Instr) Error!Jump {
+    const current_idx = c.bytecode.items.len;
 
-    try s.emitOpWithWidth(.width16, op);
+    try c.emitOpWithWidth(.width16, op);
 
-    const patch_idx = s.bytecode.items.len;
-    _ = try s.bytecode.addManyAsArray(s.gpa, 2);
+    const patch_idx = c.bytecode.items.len;
+    _ = try c.bytecode.addManyAsArray(c.gpa, 2);
 
     return .{
         .patch_idx = @intCast(patch_idx),
@@ -530,101 +587,99 @@ fn emitPatchedJump(s: *Self, op: Opcode.Instr) Error!Jump {
     };
 }
 
-fn patchJump(s: *Self, jump: Jump) void {
-    const current: i64 = @intCast(s.bytecode.items.len);
+fn patchJump(c: *Compile, jump: Jump) void {
+    const current: i64 = @intCast(c.bytecode.items.len);
     const jump_instr: i64 = @intCast(jump.instr_idx);
     const relative: i16 = @intCast(current - jump_instr);
 
-    @memcpy(s.bytecode.items[jump.patch_idx .. jump.patch_idx + 2], std.mem.asBytes(&relative));
+    @memcpy(c.bytecode.items[jump.patch_idx .. jump.patch_idx + 2], std.mem.asBytes(&relative));
 }
 
-fn allocReg(s: *Self) i8 {
-    const result = s.allocated_regs;
-    s.allocated_regs += 1;
-    if (s.allocated_regs > s.stack_size) s.stack_size = s.allocated_regs;
+fn allocReg(c: *Compile) i8 {
+    const result = c.allocated_regs;
+    c.allocated_regs += 1;
+    if (c.allocated_regs > c.stack_size) c.stack_size = c.allocated_regs;
     return result;
 }
 
-fn emitVal(s: *Self, value: anytype) Error!void {
+fn emitVal(c: *Compile, value: anytype) Error!void {
     // std.debug.print("Emit val: {any}\n", .{value});
-    try s.bytecode.appendSlice(s.gpa, std.mem.asBytes(&value));
+    try c.bytecode.appendSlice(c.gpa, std.mem.asBytes(&value));
 }
 
-fn emitIntInstrFromToken(s: *Self, instr: Opcode.Instr, tok_i: TokenIndex) Error!void {
-    const token_str = s.ast.tokenString(tok_i);
+fn emitIntInstrFromToken(c: *Compile, instr: Opcode.Instr, tok_i: TokenIndex) Error!void {
+    const token_str = c.ast.tokenString(tok_i);
 
     // if the lexer correctly tokenises, then the string should be a valid integer (unless overflow)
     const int = std.fmt.parseInt(i64, token_str, 10) catch unreachable;
     if (std.math.cast(i8, int)) |i8_val| {
-        try s.emitOp(instr);
-        try s.emitVal(i8_val);
+        try c.emitOp(instr);
+        try c.emitVal(i8_val);
     } else if (std.math.cast(i16, int)) |i16_val| {
-        try s.emitOpWithWidth(.width16, instr);
-        try s.emitVal(i16_val);
+        try c.emitOpWithWidth(.width16, instr);
+        try c.emitVal(i16_val);
     } else if (std.math.cast(i32, int)) |i32_val| {
-        try s.emitOpWithWidth(.width32, instr);
-        try s.emitVal(i32_val);
+        try c.emitOpWithWidth(.width32, instr);
+        try c.emitVal(i32_val);
     } else {
-        try s.emitOpWithWidth(.width64, instr);
-        try s.emitVal(int);
+        try c.emitOpWithWidth(.width64, instr);
+        try c.emitVal(int);
     }
 }
 
-fn emitIntValInstr(s: *Self, instr: Opcode.Instr, int: SizedInt) Error!void {
+fn emitIntValInstr(c: *Compile, instr: Opcode.Instr, int: SizedInt) Error!void {
     switch (int) {
         .i8 => |i8_val| {
-            try s.emitOp(instr);
-            try s.emitVal(i8_val);
+            try c.emitOp(instr);
+            try c.emitVal(i8_val);
         },
         .i16 => |i16_val| {
-            try s.emitOpWithWidth(.width16, instr);
-            try s.emitVal(i16_val);
+            try c.emitOpWithWidth(.width16, instr);
+            try c.emitVal(i16_val);
         },
         .i32 => |i32_val| {
-            try s.emitOpWithWidth(.width32, instr);
-            try s.emitVal(i32_val);
+            try c.emitOpWithWidth(.width32, instr);
+            try c.emitVal(i32_val);
         },
         .i64 => |i64_val| {
-            try s.emitOpWithWidth(.width64, instr);
-            try s.emitVal(i64_val);
+            try c.emitOpWithWidth(.width64, instr);
+            try c.emitVal(i64_val);
         },
     }
 }
 
 /// creates the Vm.Value.Func and pushes it to the constants array
-fn createBytecode(s: *Self, offset: usize, stack_size: usize) Error!u32 {
-    const bytecode = try s.constants_arena.create(Vm.Value.Func);
+fn createBytecode(c: *Compile, offset: usize, stack_size: usize) Error!u32 {
+    const bytecode = try c.constants_arena.create(Vm.Value.Func);
 
     bytecode.* = .{ .bytecode_offset = offset, .reg_file_size = stack_size };
 
-    const result = s.constants.items.len;
-    try s.constants.append(s.gpa, bytecode);
+    const result = c.constants.items.len;
+    try c.constants.append(c.gpa, bytecode);
 
     return @intCast(result);
 }
 
-pub fn genBytecode(s: *Self) Error!void {
-    const root_node = s.ast.getNode(.root);
+pub fn genBytecode(c: *Compile) Error!void {
+    const root_node = c.ast.getNode(.root);
 
     var root_scope: Scope.Root = .{};
 
-    const namespace = try s.genContainerDecls(&root_scope.base, root_node.data.extra_range);
+    const namespace = try c.genContainerDecls(&root_scope.base, root_node.data.extra_range);
     // the root namespace should be the first one added
     assert(namespace == .top);
 
     // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
-    _ = try s.bytecode.addManyAsSlice(s.gpa, 8);
-
-    if (s.diagnositcs.diagnostics.len > 0) return error.GenError;
+    _ = try c.bytecode.addManyAsSlice(c.gpa, 8);
 }
 
-pub fn genContainerDecls(s: *Self, scope: *Scope, decls: Ast.ExtraRange) Error!Namespace.Index {
-    const namespace = try s.addNamespace(.{
+pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Error!Namespace.Index {
+    const namespace = try c.addNamespace(.{
         .decls = .empty,
     });
 
-    const decls_map = &s.getNamespace(namespace).decls;
-    try decls_map.ensureTotalCapacity(s.gpa, decls.len());
+    const decls_map = &c.getNamespace(namespace).decls;
+    try decls_map.ensureTotalCapacity(c.gpa, decls.len());
 
     var container_scope: Scope.Container = .{
         .parent = scope,
@@ -636,17 +691,17 @@ pub fn genContainerDecls(s: *Self, scope: *Scope, decls: Ast.ExtraRange) Error!N
     defer decls_map.unlockPointers();
 
     // do the first forward pass before generating the declarations
-    for (s.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
-        const decl = s.ast.getNode(decl_node);
+    for (c.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
+        const decl = c.ast.getNode(decl_node);
         assert(decl.kind == .var_decl or decl.kind == .func_decl);
 
-        const ident = s.ast.tokenString(decl.main_token + 1);
+        const ident = c.ast.tokenString(decl.main_token + 1);
         const slot = decls_map.getOrPutAssumeCapacity(ident);
         if (slot.found_existing) {
-            try s.emitError(.{ .name_defined_multiple_times = .{
+            try c.emitError(.{ .name_defined_multiple_times = .{
                 .name_tok = decl.main_token + 1,
                 .prev_def = slot.value_ptr.non_analysed.toOptional(),
-            } }, s.ast.tokenSpan(decl.main_token + 1));
+            } }, c.ast.tokenSpan(decl.main_token + 1));
 
             continue;
         }
@@ -654,54 +709,54 @@ pub fn genContainerDecls(s: *Self, scope: *Scope, decls: Ast.ExtraRange) Error!N
         slot.value_ptr.* = .{ .non_analysed = decl_node };
     }
 
-    for (s.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
-        const decl = s.ast.getNode(decl_node);
+    for (c.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
+        const decl = c.ast.getNode(decl_node);
         if (decl.kind == .func_decl) {
-            try s.genFuncBody(&container_scope.base, decl_node);
+            try c.genFuncBody(&container_scope.base, decl_node);
         }
     }
 
     return namespace;
 }
 
-fn genDecl(s: *Self, scope: *Scope, decl: Node.Index) Error!Symbol {
-    const node = s.ast.getNode(decl);
+fn genDecl(c: *Compile, scope: *Scope, decl: Node.Index) Error!Symbol {
+    const node = c.ast.getNode(decl);
     switch (node.kind) {
-        .func_decl => return s.genFuncProto(scope, s.ast.getNode(decl).data.node_and_node.@"0"),
-        .var_decl => return s.genContainerVarDecl(scope, decl),
+        .func_decl => return c.genFuncProto(scope, c.ast.getNode(decl).data.node_and_node.@"0"),
+        .var_decl => return c.genContainerVarDecl(scope, decl),
         else => unreachable,
     }
 }
 
-fn genFuncProto(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
+fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbol {
     assert(scope.kind == .container);
 
-    const constant: u32 = @intCast(s.constants.items.len);
-    _ = try s.constants.addOne(s.gpa);
+    const constant: u32 = @intCast(c.constants.items.len);
+    _ = try c.constants.addOne(c.gpa);
 
-    const proto = s.ast.getNode(node);
+    const proto = c.ast.getNode(node);
 
     const container = scope.cast(Scope.Container);
-    const slot = s.getNamespace(container.namespace)
+    const slot = c.getNamespace(container.namespace)
         .decls
-        .getOrPutAssumeCapacity(s.ast.tokenString(proto.main_token + 1));
+        .getOrPutAssumeCapacity(c.ast.tokenString(proto.main_token + 1));
 
-    const return_type = try s.genTypeExpr(scope, proto.data.node_and_extra.node);
+    const return_type = try c.genTypeExpr(scope, proto.data.node_and_extra.node);
 
-    const params_range = s.ast.extraData(proto.data.node_and_extra.extra, Ast.ExtraRange);
+    const params_range = c.ast.extraData(proto.data.node_and_extra.extra, Ast.ExtraRange);
     const num_of_params = params_range.len();
-    const params_start, const params = try s.reserveExtra(num_of_params);
+    const params_start, const params = try c.reserveExtra(num_of_params);
 
-    for (s.ast.extraDataSlice(params_range, Node.Index), 0..) |param_type_node, i| {
-        const param_type = try s.genTypeExpr(scope, param_type_node);
-        _ = s.setExtra(params_start + i, param_type);
+    for (c.ast.extraDataSlice(params_range, Node.Index), 0..) |param_type_node, i| {
+        const param_type = try c.genTypeExpr(scope, param_type_node);
+        _ = c.setExtra(params_start + i, param_type);
     }
 
     const symbol: Symbol = .{
         .is_mutable = false,
         .value = .{ .comp_value = .{ .constant = constant } },
         .decl_node = node.toOptional(),
-        .type = try s.addType(.{
+        .type = try c.addType(.{
             .func = .{
                 .return_type = return_type,
                 .params = params,
@@ -714,39 +769,39 @@ fn genFuncProto(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
     return symbol;
 }
 
-fn genFuncBody(s: *Self, scope: *Scope, node: Node.Index) Error!void {
+fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     assert(scope.kind == .container);
 
-    const before_stack_size = s.stack_size;
-    defer s.stack_size = before_stack_size;
+    const before_stack_size = c.stack_size;
+    defer c.stack_size = before_stack_size;
 
-    const decl = s.ast.getNode(node);
+    const decl = c.ast.getNode(node);
     assert(decl.kind == .func_decl);
 
-    const func_proto = s.ast.getNode(decl.data.node_and_node.@"0");
+    const func_proto = c.ast.getNode(decl.data.node_and_node.@"0");
 
     const container = scope.cast(Scope.Container);
-    const slot = s.getNamespace(container.namespace)
+    const slot = c.getNamespace(container.namespace)
         .decls
-        .getOrPutAssumeCapacity(s.ast.tokenString(decl.main_token + 1));
+        .getOrPutAssumeCapacity(c.ast.tokenString(decl.main_token + 1));
 
-    if (slot.value_ptr.* != .analysed) _ = try s.genFuncProto(scope, decl.data.node_and_node.@"0");
+    if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node_and_node.@"0");
     assert(slot.value_ptr.* == .analysed);
 
-    const func_type = s.getType(slot.value_ptr.analysed.type);
+    const func_type = c.getType(slot.value_ptr.analysed.type);
     assert(func_type == .func);
 
     const num_of_params = func_type.func.params.len();
     var new_scope = scope;
 
     var tok_i = func_proto.main_token + 3;
-    for (s.extraDataSlice(func_type.func.params, Type.Ref), 0..) |param_type, i| {
+    for (c.extraDataSlice(func_type.func.params, Type.Ref), 0..) |param_type, i| {
         const param_reg: i8 = -(@sizeOf(Vm.StackFrameHeader) / @sizeOf(usize) + @as(i8, @intCast(num_of_params - i)));
 
-        const local_scope = try s.scope_arena.create(Scope.LocalVar);
+        const local_scope = try c.scope_arena.allocator().create(Scope.LocalVar);
 
         local_scope.* = .{
-            .ident = s.ast.tokenString(tok_i),
+            .ident = c.ast.tokenString(tok_i),
             .parent = new_scope,
             .symbol = .{
                 .is_mutable = false,
@@ -759,7 +814,7 @@ fn genFuncBody(s: *Self, scope: *Scope, node: Node.Index) Error!void {
         new_scope = &local_scope.base;
 
         while (true) {
-            switch (s.ast.tokenTag(tok_i)) {
+            switch (c.ast.tokenTag(tok_i)) {
                 .eof, .r_paren, .comma => break,
                 else => {},
             }
@@ -769,88 +824,80 @@ fn genFuncBody(s: *Self, scope: *Scope, node: Node.Index) Error!void {
     }
 
     const constant = slot.value_ptr.analysed.value.comp_value.constant;
-    const bytecode_offset = s.bytecode.items.len;
+    const bytecode_offset = c.bytecode.items.len;
 
     const return_info: ReturnInfo = .{
         .return_type = func_type.func.return_type,
         .return_type_node = func_proto.data.node_and_extra.node,
     };
 
-    const body_type = try s.genBlock(new_scope, decl.data.node_and_node.@"1", &return_info);
-    if (!s.typesEql(body_type, .noreturn)) {
-        if (s.typesEql(func_type.func.return_type, .void)) {
-            try s.emitOp(.func_return);
+    const body_type = try c.genBlock(new_scope, decl.data.node_and_node.@"1", &return_info);
+    if (!c.typesEql(body_type, .noreturn)) {
+        if (c.typesEql(func_type.func.return_type, .void)) {
+            try c.emitOp(.func_return);
         } else {
-            try s.emitError(
+            try c.emitError(
                 .{ .non_void_implicit_return = .{
                     .return_type = func_type.func.return_type,
                     .return_type_node = func_proto.data.node_and_extra.node,
                 } },
-                s.ast.nodeSpan(node),
+                c.ast.nodeSpan(node),
             );
         }
     }
 
-    if (s.last_emitted.instr != .func_return) try s.emitOp(.func_return);
+    if (c.last_emitted.instr != .func_return) try c.emitOp(.func_return);
 
-    const ident = s.ast.tokenString(decl.main_token + 1);
-    const is_main_func = std.mem.eql(u8, "main", ident);
-
-    if (s.should_print_bytecode) {
-        if (is_main_func) std.debug.print("entry ", .{});
-        std.debug.print("func \"{s}\":\n", .{ident});
-
+    if (c.should_print_bytecode) {
         try debug.debugBytecode(
-            s.bytecode.items,
+            c.bytecode.items,
             bytecode_offset,
         );
 
         std.debug.print("\n", .{});
     }
 
-    if (is_main_func) s.entry_fn = constant;
-
-    const bytecode_ptr = try s.constants_arena.create(Vm.Value.Func);
+    const bytecode_ptr = try c.constants_arena.allocator().create(Vm.Value.Func);
     bytecode_ptr.* = .{
         .bytecode_offset = bytecode_offset,
-        .reg_file_size = s.stack_size - before_stack_size,
+        .reg_file_size = c.stack_size - before_stack_size,
     };
 
-    s.constants.items[constant] = bytecode_ptr;
+    c.constants.items[constant] = bytecode_ptr;
 }
 
-fn genContainerVarDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
+fn genContainerVarDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbol {
     assert(scope.kind == .container);
 
-    const decl = s.ast.getNode(node);
+    const decl = c.ast.getNode(node);
 
-    if (s.ast.tokenTag(decl.main_token) != .keyword_let) @panic("Container level mutable variables not implemented");
+    if (c.ast.tokenTag(decl.main_token) != .keyword_let) @panic("Container level mutable variables not implemented");
 
     const container = scope.cast(Scope.Container);
-    const slot = s.getNamespace(container.namespace)
+    const slot = c.getNamespace(container.namespace)
         .decls
-        .getOrPutAssumeCapacity(s.ast.tokenString(decl.main_token + 1));
+        .getOrPutAssumeCapacity(c.ast.tokenString(decl.main_token + 1));
 
     if (slot.value_ptr.* == .analysed) return slot.value_ptr.analysed;
 
     slot.value_ptr.* = .{ .analysing = node };
 
-    const initial_type, const value = try s.genCompExpr(scope, decl.data.node_and_opt.@"0");
+    const initial_type, const value = try c.genCompExpr(scope, decl.data.node_and_opt.@"0");
     var var_type = initial_type;
 
     if (decl.data.node_and_opt.@"1".toOptional()) |type_expr| {
-        const specified_type = try s.genTypeExpr(scope, type_expr);
+        const specified_type = try c.genTypeExpr(scope, type_expr);
 
         var_type = specified_type;
 
-        if (!s.typesEql(specified_type, initial_type)) {
-            try s.emitError(
+        if (!c.typesEql(specified_type, initial_type)) {
+            try c.emitError(
                 .{ .expected_type_because = .{
                     .expected = specified_type,
                     .because = type_expr,
                     .found = initial_type,
                 } },
-                s.ast.nodeSpan(decl.data.node_and_opt.@"0"),
+                c.ast.nodeSpan(decl.data.node_and_opt.@"0"),
             );
         }
     }
@@ -866,39 +913,39 @@ fn genContainerVarDecl(s: *Self, scope: *Scope, node: Node.Index) Error!Symbol {
     return symbol;
 }
 
-fn genLocalVarDecl(s: *Self, scope: *Scope, decl: Node.Index, return_info: *const ReturnInfo) Error!*Scope {
-    const node = s.ast.getNode(decl);
+fn genLocalVarDecl(c: *Compile, scope: *Scope, decl: Node.Index, return_info: *const ReturnInfo) Error!*Scope {
+    const node = c.ast.getNode(decl);
 
-    const var_reg = s.allocReg();
+    const var_reg = c.allocReg();
 
-    const initial_type = try s.genExpr(scope, node.data.node_and_opt.@"0", return_info);
+    const initial_type = try c.genExpr(scope, node.data.node_and_opt.@"0", return_info);
     var var_type = initial_type;
 
     if (node.data.node_and_opt.@"1".toOptional()) |type_expr| {
-        const specified_type = try s.genTypeExpr(scope, type_expr);
+        const specified_type = try c.genTypeExpr(scope, type_expr);
 
         var_type = specified_type;
 
-        if (!s.typesEql(specified_type, initial_type)) {
-            try s.emitError(
+        if (!c.typesEql(specified_type, initial_type)) {
+            try c.emitError(
                 .{ .expected_type_because = .{
                     .expected = specified_type,
                     .because = type_expr,
                     .found = initial_type,
                 } },
-                s.ast.nodeSpan(node.data.node_and_opt.@"0"),
+                c.ast.nodeSpan(node.data.node_and_opt.@"0"),
             );
         }
     }
 
-    try s.emitOp(.store_to_reg);
-    try s.emitVal(var_reg);
+    try c.emitOp(.store_to_reg);
+    try c.emitVal(var_reg);
 
-    return s.addScope(Scope.LocalVar, .{
+    return c.addScope(Scope.LocalVar, .{
         .parent = scope,
-        .ident = s.ast.tokenString(node.main_token + 1),
+        .ident = c.ast.tokenString(node.main_token + 1),
         .symbol = .{
-            .is_mutable = s.ast.tokenTag(node.main_token) == .keyword_var,
+            .is_mutable = c.ast.tokenTag(node.main_token) == .keyword_var,
             .type = var_type,
             .value = .{ .reg = var_reg },
             .decl_node = decl.toOptional(),
@@ -906,27 +953,27 @@ fn genLocalVarDecl(s: *Self, scope: *Scope, decl: Node.Index, return_info: *cons
     });
 }
 
-fn genBlock(s: *Self, base: *Scope, block: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
-    const node = s.ast.getNode(block);
+fn genBlock(c: *Compile, base: *Scope, block: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
+    const node = c.ast.getNode(block);
 
     var scope = base;
 
-    const start_regs = s.allocated_regs;
-    defer s.allocated_regs = start_regs;
+    const start_regs = c.allocated_regs;
+    defer c.allocated_regs = start_regs;
 
-    const stmts = s.ast.extraDataSlice(node.data.extra_range, Node.Index);
+    const stmts = c.ast.extraDataSlice(node.data.extra_range, Node.Index);
 
     for (stmts) |stmt| {
-        const stmt_node = s.ast.getNode(stmt);
+        const stmt_node = c.ast.getNode(stmt);
         switch (stmt_node.kind) {
-            .var_decl => scope = try s.genLocalVarDecl(scope, stmt, return_info),
+            .var_decl => scope = try c.genLocalVarDecl(scope, stmt, return_info),
             else => {
-                const expr_type = try s.genExpr(scope, stmt, return_info);
-                if (s.typesEql(expr_type, .noreturn)) {
+                const expr_type = try c.genExpr(scope, stmt, return_info);
+                if (c.typesEql(expr_type, .noreturn)) {
                     return .noreturn;
                 }
 
-                if (!s.typesEql(expr_type, .void)) {
+                if (!c.typesEql(expr_type, .void)) {
                     // TODO: add a warning diagnostic when result of expression is unused
                 }
             },
@@ -936,16 +983,16 @@ fn genBlock(s: *Self, base: *Scope, block: Node.Index, return_info: *const Retur
     return .void;
 }
 
-fn genTypeExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!Type.Ref {
-    const val_type, const val = try s.genCompExpr(scope, expr);
+fn genTypeExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!Type.Ref {
+    const val_type, const val = try c.genCompExpr(scope, expr);
 
-    if (!s.typesEql(val_type, .type)) {
-        try s.emitError(
+    if (!c.typesEql(val_type, .type)) {
+        try c.emitError(
             .{ .expected_type = .{
                 .expected = .type,
                 .found = val_type,
             } },
-            s.ast.nodeSpan(expr),
+            c.ast.nodeSpan(expr),
         );
         return .poison;
     }
@@ -955,18 +1002,18 @@ fn genTypeExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!Type.Ref {
 
 /// Generates a value as a compile time known value and errors if it cannot be
 /// known easily.
-/// This function also applies to types as values.
-fn genCompExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!struct { Type.Ref, CompVal } {
-    const node = s.ast.getNode(expr);
+/// This function also applies to types as valuec.
+fn genCompExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!struct { Type.Ref, CompVal } {
+    const node = c.ast.getNode(expr);
 
     switch (node.kind) {
         .identifier => {
-            const token_name = s.ast.tokenString(node.main_token);
+            const token_name = c.ast.tokenString(node.main_token);
 
-            const symbol = try scope.getSymbol(s, token_name) orelse {
-                try s.emitError(
+            const symbol = try scope.getSymbol(c, token_name) orelse {
+                try c.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
-                    s.ast.tokenSpan(node.main_token),
+                    c.ast.tokenSpan(node.main_token),
                 );
                 return .{ .poison, undefined };
             };
@@ -977,22 +1024,22 @@ fn genCompExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!struct { Type.Re
         },
         .int_literal => return .{
             .int,
-            .{ .int = .fromTok(s, node.main_token) },
+            .{ .int = .fromTok(c, node.main_token) },
         },
         .struct_type => {
-            const namespace = try s.genContainerDecls(scope, node.data.extra_range);
+            const namespace = try c.genContainerDecls(scope, node.data.extra_range);
 
             return .{
                 .type,
-                .typeVal(try s.addType(.{ .@"struct" = .{
+                .typeVal(try c.addType(.{ .@"struct" = .{
                     .namespace = namespace,
                 } })),
             };
         },
         else => {
-            try s.emitError(
+            try c.emitError(
                 .{ .direct_msg = "compile time expression not implemented" },
-                s.ast.nodeSpan(expr),
+                c.ast.nodeSpan(expr),
             );
             return .{ .poison, undefined };
         },
@@ -1000,22 +1047,22 @@ fn genCompExpr(s: *Self, scope: *Scope, expr: Node.Index) Error!struct { Type.Re
 }
 
 /// returns the type of the expression
-fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
-    const node = s.ast.getNode(expr);
+fn genExpr(c: *Compile, scope: *Scope, expr: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
+    const node = c.ast.getNode(expr);
     return switch (node.kind) {
         .assign_op => {
-            try s.genAssignment(scope, return_info, expr);
+            try c.genAssignment(scope, return_info, expr);
             return .void;
         },
-        .infix_op => try s.genBinOp(scope, node, return_info),
-        .prefix_op => try s.genUnOp(scope, return_info, expr),
+        .infix_op => try c.genBinOp(scope, node, return_info),
+        .prefix_op => try c.genUnOp(scope, return_info, expr),
         .member_access => {
-            const lhs_type = try s.genExpr(scope, node.data.node_and_tok.node, return_info);
+            const lhs_type = try c.genExpr(scope, node.data.node_and_tok.node, return_info);
             _ = lhs_type;
             @panic("Runtime member access not implemented yet");
         },
-        .forever => try s.genFor(scope, return_info, .none, node.data.node, .none),
-        .for_cond => try s.genFor(
+        .forever => try c.genFor(scope, return_info, .none, node.data.node, .none),
+        .for_cond => try c.genFor(
             scope,
             return_info,
             node.data.node_and_node.@"0".toOptional(),
@@ -1023,8 +1070,8 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
             .none,
         ),
         .@"for" => blk: {
-            const for_data = s.ast.extraData(node.data.node_and_extra.extra, Node.For);
-            break :blk try s.genFor(
+            const for_data = c.ast.extraData(node.data.node_and_extra.extra, Node.For);
+            break :blk try c.genFor(
                 scope,
                 return_info,
                 node.data.node_and_extra.node.toOptional(),
@@ -1035,58 +1082,58 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
         .for_cond_else,
         => @panic("For with else not implemented yet"),
         .struct_type => return .type,
-        .int_literal => try s.genInt(node),
+        .int_literal => try c.genInt(node),
         .identifier => {
-            const token = s.ast.tokens.get(node.main_token);
-            const name = s.ast.source[token.loc.start..token.loc.end];
+            const token = c.ast.tokens.get(node.main_token);
+            const name = c.ast.source[token.loc.start..token.loc.end];
 
-            const symbol = try scope.getSymbol(s, name) orelse {
-                try s.emitError(
+            const symbol = try scope.getSymbol(c, name) orelse {
+                try c.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
-                    s.ast.tokenSpan(node.main_token),
+                    c.ast.tokenSpan(node.main_token),
                 );
                 return .poison;
             };
 
             switch (symbol.value) {
                 .reg => |reg| {
-                    try s.emitOp(.load_from_reg);
-                    try s.emitVal(reg);
+                    try c.emitOp(.load_from_reg);
+                    try c.emitVal(reg);
                 },
                 .instr => |instr| {
-                    try s.emitOp(instr);
+                    try c.emitOp(instr);
                 },
                 .comp_value => |val| switch (val) {
                     .constant => |constant| {
-                        try s.emitOpWithWidth(.width32, .load_constant);
-                        try s.emitVal(constant);
+                        try c.emitOpWithWidth(.width32, .load_constant);
+                        try c.emitVal(constant);
                     },
-                    .int => try s.emitIntValInstr(.load_int_imm, val.int),
+                    .int => try c.emitIntValInstr(.load_int_imm, val.int),
                     .bool => if (val.bool) {
-                        try s.emitOp(.load_true);
+                        try c.emitOp(.load_true);
                     } else {
-                        try s.emitOp(.load_false);
+                        try c.emitOp(.load_false);
                     },
                     .type => {
-                        try s.emitError(.{
+                        try c.emitError(.{
                             .direct_msg = "Usage of type as runtime value",
-                        }, s.ast.tokenSpan(node.main_token));
+                        }, c.ast.tokenSpan(node.main_token));
                         return .poison;
                     },
                 },
             }
             return symbol.type;
         },
-        .block => try s.genBlock(scope, expr, return_info),
+        .block => try c.genBlock(scope, expr, return_info),
         .string_literal => {
-            const token_string = s.ast.tokenString(node.main_token);
+            const token_string = c.ast.tokenString(node.main_token);
             assert(token_string.len >= 2);
             assert(token_string[0] == '"');
             assert(token_string[token_string.len - 1] == '"');
 
             const string_splice = token_string[1 .. token_string.len - 1];
 
-            const string_ptr = try s.constants_arena.alignedAlloc(
+            const string_ptr = try c.constants_arena.allocator().alignedAlloc(
                 u8,
                 .fromByteUnits(@alignOf(Vm.Value.StringHeader)),
                 @sizeOf(Vm.Value.StringHeader) + string_splice.len,
@@ -1096,18 +1143,18 @@ fn genExpr(s: *Self, scope: *Scope, expr: Node.Index, return_info: *const Return
             string_header.len = string_splice.len;
             @memcpy(string_ptr[@sizeOf(usize)..], string_splice);
 
-            const string_constant: u64 = @intCast(s.constants.items.len);
-            try s.constants.append(s.gpa, string_ptr.ptr);
+            const string_constant: u64 = @intCast(c.constants.items.len);
+            try c.constants.append(c.gpa, string_ptr.ptr);
 
-            try s.emitOpWithWidth(.width64, .load_constant);
-            try s.emitVal(string_constant);
+            try c.emitOpWithWidth(.width64, .load_constant);
+            try c.emitVal(string_constant);
 
             return .str;
         },
-        .func_call => return s.genFuncCall(scope, return_info, expr),
-        .@"return" => try s.genReturn(scope, expr, return_info),
-        .@"if" => return s.genIfSimple(scope, return_info, expr),
-        .if_else => return s.genIfElse(scope, return_info, expr),
+        .func_call => return c.genFuncCall(scope, return_info, expr),
+        .@"return" => try c.genReturn(scope, expr, return_info),
+        .@"if" => return c.genIfSimple(scope, return_info, expr),
+        .if_else => return c.genIfElse(scope, return_info, expr),
         .var_decl,
         .func_decl,
         .func_proto,
@@ -1140,9 +1187,9 @@ const op_kind_map = std.enums.directEnumArrayDefault(
     },
 );
 
-fn genBinOp(s: *Self, scope: *Scope, node: Node, return_info: *const ReturnInfo) Error!Type.Ref {
-    const start_regs = s.allocated_regs;
-    const token = s.ast.tokenTag(node.main_token);
+fn genBinOp(c: *Compile, scope: *Scope, node: Node, return_info: *const ReturnInfo) Error!Type.Ref {
+    const start_regs = c.allocated_regs;
+    const token = c.ast.tokenTag(node.main_token);
 
     const op_kind, const op = op_kind_map[@backingInt(token)];
     assert(op_kind != .unknown);
@@ -1150,83 +1197,83 @@ fn genBinOp(s: *Self, scope: *Scope, node: Node, return_info: *const ReturnInfo)
     var lhs_type: Type.Ref = undefined;
     var rhs_type: Type.Ref = undefined;
 
-    const rhs = s.ast.getNode(node.data.node_and_node.@"1");
+    const rhs = c.ast.getNode(node.data.node_and_node.@"1");
     if (rhs.kind == .int_literal and op_kind == .arithmetic) {
         // if rhs is literal we can use the imm version instead
         // subtracting 4 to non-imm int op results in imm [`@import("Vm.zig").Opcode`]
         const imm_op: Opcode.Instr = @fromBackingInt(@backingInt(op) - 4);
 
-        lhs_type = try s.genExpr(scope, node.data.node_and_node.@"0", return_info);
+        lhs_type = try c.genExpr(scope, node.data.node_and_node.@"0", return_info);
         rhs_type = .int;
 
-        try s.emitIntInstrFromToken(imm_op, rhs.main_token);
+        try c.emitIntInstrFromToken(imm_op, rhs.main_token);
     } else {
-        rhs_type = try s.genExpr(scope, node.data.node_and_node.@"1", return_info);
-        try s.emitOp(.store_to_reg);
-        const rhs_reg = s.allocReg();
-        try s.emitVal(rhs_reg);
+        rhs_type = try c.genExpr(scope, node.data.node_and_node.@"1", return_info);
+        try c.emitOp(.store_to_reg);
+        const rhs_reg = c.allocReg();
+        try c.emitVal(rhs_reg);
 
-        lhs_type = try s.genExpr(scope, node.data.node_and_node.@"0", return_info);
+        lhs_type = try c.genExpr(scope, node.data.node_and_node.@"0", return_info);
 
-        try s.emitOp(op);
-        try s.emitVal(rhs_reg);
+        try c.emitOp(op);
+        try c.emitVal(rhs_reg);
     }
 
-    s.allocated_regs = start_regs;
+    c.allocated_regs = start_regs;
 
-    if (!s.typesCompat(lhs_type, .int) or !s.typesCompat(rhs_type, .int)) {
-        try s.emitError(
+    if (!c.typesCompat(lhs_type, .int) or !c.typesCompat(rhs_type, .int)) {
+        try c.emitError(
             .{ .incompatible_op_types = .{
                 .lhs = node.data.node_and_node.@"0",
                 .lhs_type = lhs_type,
                 .rhs = node.data.node_and_node.@"1",
                 .rhs_type = rhs_type,
             } },
-            s.ast.tokenSpan(node.main_token),
+            c.ast.tokenSpan(node.main_token),
         );
 
         return .poison;
     }
 
     return switch (op_kind) {
-        .arithmetic => s.commonType(lhs_type, rhs_type),
+        .arithmetic => c.commonType(lhs_type, rhs_type),
         .comparison => .bool,
         .unknown => unreachable,
     };
 }
 
-fn genUnOp(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
-    const un_op = s.ast.getNode(node);
+fn genUnOp(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
+    const un_op = c.ast.getNode(node);
 
-    const operand_type = try s.genExpr(scope, un_op.data.node, return_info);
+    const operand_type = try c.genExpr(scope, un_op.data.node, return_info);
 
-    switch (s.ast.tokenTag(un_op.main_token)) {
+    switch (c.ast.tokenTag(un_op.main_token)) {
         .minus => {
-            if (!s.typesEql(operand_type, .int)) {
-                try s.emitError(
+            if (!c.typesEql(operand_type, .int)) {
+                try c.emitError(
                     .{ .expected_type = .{ .expected = .int, .found = operand_type } },
-                    s.ast.nodeSpan(un_op.data.node),
+                    c.ast.nodeSpan(un_op.data.node),
                 );
             }
-            try s.emitOp(.int_negate);
+            try c.emitOp(.int_negate);
             return .int;
         },
         .bang => {
-            if (!s.typesEql(operand_type, .bool)) {
-                try s.emitError(
+            if (!c.typesEql(operand_type, .bool)) {
+                try c.emitError(
                     .{ .expected_type = .{ .expected = .bool, .found = operand_type } },
-                    s.ast.nodeSpan(un_op.data.node),
+                    c.ast.nodeSpan(un_op.data.node),
                 );
             }
-            try s.emitOp(.bool_not);
+            try c.emitOp(.bool_not);
             return .bool;
         },
         else => unreachable,
     }
 }
 
-fn genInt(s: *Self, node: Node) Error!Type.Ref {
-    try s.emitIntInstrFromToken(.load_int_imm, node.main_token);
+fn genInt(c: *Compile, node: Node) Error!Type.Ref {
+    try c.emitIntInstrFromToken(.load_int_imm, node.main_token);
 
     return .int;
 }
@@ -1234,8 +1281,8 @@ fn genInt(s: *Self, node: Node) Error!Type.Ref {
 /// returns:
 ///   - the type of the lvalue
 ///   - the register location
-fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Ref, i8 } {
-    const lvalue = s.ast.getNode(node);
+fn genLvalExpr(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type.Ref, i8 } {
+    const lvalue = c.ast.getNode(node);
     switch (lvalue.kind) {
         .func_decl,
         .func_proto,
@@ -1259,9 +1306,9 @@ fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Re
         .string_literal,
         .struct_type,
         => {
-            try s.emitError(
+            try c.emitError(
                 .{ .direct_msg = "Invalid left-hand side of assignment" },
-                s.ast.nodeSpan(node),
+                c.ast.nodeSpan(node),
             );
             return .{ .poison, 0 };
         },
@@ -1269,27 +1316,27 @@ fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Re
         .member_access => @panic("member access lvalue not implemented yet"),
 
         .identifier => {
-            const ident = s.ast.tokenString(lvalue.main_token);
-            const symbol = try scope.getSymbol(s, ident) orelse {
-                try s.emitError(
+            const ident = c.ast.tokenString(lvalue.main_token);
+            const symbol = try scope.getSymbol(c, ident) orelse {
+                try c.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
-                    s.ast.nodeSpan(node),
+                    c.ast.nodeSpan(node),
                 );
                 return .{ .poison, 0 };
             };
 
             if (!symbol.is_mutable) {
-                try s.emitError(
+                try c.emitError(
                     .{ .direct_msg = "Cannot assign to constant" },
-                    s.ast.nodeSpan(node),
+                    c.ast.nodeSpan(node),
                 );
                 return .{ .poison, 0 };
             }
 
             if (symbol.value != .reg) {
-                try s.emitError(
+                try c.emitError(
                     .{ .direct_msg = "Cannot assign to non-runtime value" },
-                    s.ast.nodeSpan(node),
+                    c.ast.nodeSpan(node),
                 );
                 return .{ .poison, 0 };
             }
@@ -1299,92 +1346,92 @@ fn genLvalExpr(s: *Self, scope: *Scope, node: Node.Index) Error!struct { Type.Re
     }
 }
 
-fn genFuncCall(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
-    const start_regs = s.allocated_regs;
-    defer s.allocated_regs = start_regs;
+fn genFuncCall(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
+    const start_regs = c.allocated_regs;
+    defer c.allocated_regs = start_regs;
 
-    const func_call = s.ast.getNode(node);
+    const func_call = c.ast.getNode(node);
 
-    const func_type = try s.genExpr(scope, func_call.data.node_and_extra.node, return_info);
+    const func_type = try c.genExpr(scope, func_call.data.node_and_extra.node, return_info);
     if (func_type == .poison) return .poison;
 
-    if (!func_type.isIdx() or s.types.get(func_type.toIdx()) != .func) {
-        try s.emitError(
+    if (!func_type.isIdx() or c.types.get(func_type.toIdx()) != .func) {
+        try c.emitError(
             .{ .expected_fn_type = .{
                 .found = func_type,
             } },
-            s.ast.nodeSpan(func_call.data.node_and_extra.node),
+            c.ast.nodeSpan(func_call.data.node_and_extra.node),
         );
         return .poison;
     }
 
-    const func_reg = s.allocReg();
-    try s.emitOp(.store_to_reg);
-    try s.emitVal(func_reg);
+    const func_reg = c.allocReg();
+    try c.emitOp(.store_to_reg);
+    try c.emitVal(func_reg);
 
-    const func_data = s.types.get(func_type.toIdx());
+    const func_data = c.types.get(func_type.toIdx());
 
-    const args = s.ast.extraData(func_call.data.node_and_extra.extra, Ast.ExtraRange);
+    const args = c.ast.extraData(func_call.data.node_and_extra.extra, Ast.ExtraRange);
     const params = func_data.func.params;
 
     if (params.len() != args.len()) {
-        try s.emitError(
+        try c.emitError(
             .{ .expected_n_args = .{
                 .expected = func_data.func.params.len(),
                 .found = args.len(),
             } },
-            s.ast.nodeSpan(func_call.data.node_and_extra.node),
+            c.ast.nodeSpan(func_call.data.node_and_extra.node),
         );
         return .poison;
     }
 
     for (
-        s.ast.extraDataSlice(args, Node.Index),
-        s.extraDataSlice(params, Type.Ref),
+        c.ast.extraDataSlice(args, Node.Index),
+        c.extraDataSlice(params, Type.Ref),
     ) |arg, param_type| {
-        const arg_type = try s.genExpr(scope, arg, return_info);
+        const arg_type = try c.genExpr(scope, arg, return_info);
 
-        if (!s.typesEql(arg_type, param_type)) {
-            try s.emitError(
+        if (!c.typesEql(arg_type, param_type)) {
+            try c.emitError(
                 .{ .expected_type = .{
                     .expected = param_type,
                     .found = arg_type,
                 } },
-                s.ast.nodeSpan(arg),
+                c.ast.nodeSpan(arg),
             );
         }
 
-        try s.emitOp(.store_to_reg);
-        try s.emitVal(@as(i8, s.allocReg()));
+        try c.emitOp(.store_to_reg);
+        try c.emitVal(@as(i8, c.allocReg()));
     }
 
-    try s.emitOp(.load_from_reg);
-    try s.emitVal(func_reg);
-    try s.emitOp(.call);
-    try s.emitVal(@as(u8, @intCast(s.allocated_regs)) + 2);
+    try c.emitOp(.load_from_reg);
+    try c.emitVal(func_reg);
+    try c.emitOp(.call);
+    try c.emitVal(@as(u8, @intCast(c.allocated_regs)) + 2);
 
     return func_data.func.return_type;
 }
 
-fn genAssignment(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!void {
-    const assignment = s.ast.getNode(node);
+fn genAssignment(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!void {
+    const assignment = c.ast.getNode(node);
     const lvalue, const rvalue = assignment.data.node_and_node;
 
-    const rvalue_type = try s.genExpr(scope, rvalue, return_info);
-    const lvalue_type, const lvalue_reg = try s.genLvalExpr(scope, lvalue);
+    const rvalue_type = try c.genExpr(scope, rvalue, return_info);
+    const lvalue_type, const lvalue_reg = try c.genLvalExpr(scope, lvalue);
 
-    if (!s.typesEql(lvalue_type, rvalue_type)) {
-        try s.emitError(
+    if (!c.typesEql(lvalue_type, rvalue_type)) {
+        try c.emitError(
             .{ .expected_type = .{ .expected = lvalue_type, .found = rvalue_type } },
-            s.ast.nodeSpan(rvalue),
+            c.ast.nodeSpan(rvalue),
         );
         return;
     }
 
-    switch (s.ast.tokenTag(assignment.main_token)) {
+    switch (c.ast.tokenTag(assignment.main_token)) {
         .equal => {
-            try s.emitOp(.store_to_reg);
-            try s.emitVal(lvalue_reg);
+            try c.emitOp(.store_to_reg);
+            try c.emitVal(lvalue_reg);
         },
         .plus_equal,
         .minus_equal,
@@ -1396,136 +1443,136 @@ fn genAssignment(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: 
     }
 }
 
-fn genReturn(s: *Self, scope: *Scope, node: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
-    const node_data = s.ast.getNode(node);
+fn genReturn(c: *Compile, scope: *Scope, node: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
+    const node_data = c.ast.getNode(node);
     if (node_data.data.opt.toOptional()) |expr| {
-        const return_type = try s.genExpr(scope, expr, return_info);
+        const return_type = try c.genExpr(scope, expr, return_info);
 
-        if (!s.typesCompat(return_type, return_info.return_type)) {
-            try s.emitError(
+        if (!c.typesCompat(return_type, return_info.return_type)) {
+            try c.emitError(
                 .{ .incompatible_return_types = .{
                     .expected = return_info.return_type,
                     .return_type_node = return_info.return_type_node,
                     .found = return_type,
                 } },
-                s.ast.nodeSpan(expr),
+                c.ast.nodeSpan(expr),
             );
         }
     } else {
-        if (!s.typesEql(return_info.return_type, .void)) {
-            try s.emitError(
+        if (!c.typesEql(return_info.return_type, .void)) {
+            try c.emitError(
                 .{ .incompatible_return_types = .{
                     .expected = return_info.return_type,
                     .return_type_node = return_info.return_type_node,
                     .found = .void,
                 } },
-                s.ast.nodeSpan(node),
+                c.ast.nodeSpan(node),
             );
         }
     }
 
-    try s.emitOp(.func_return);
+    try c.emitOp(.func_return);
 
     return .noreturn;
 }
 
-fn genIfSimple(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
-    const if_expr = s.ast.getNode(node);
-    const cond_type = try s.genExpr(scope, if_expr.data.node_and_node.@"0", return_info);
+fn genIfSimple(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
+    const if_expr = c.ast.getNode(node);
+    const cond_type = try c.genExpr(scope, if_expr.data.node_and_node.@"0", return_info);
 
-    if (!s.typesEql(cond_type, .bool)) {
-        try s.emitError(
+    if (!c.typesEql(cond_type, .bool)) {
+        try c.emitError(
             .{ .expected_type = .{
                 .expected = .bool,
                 .found = cond_type,
             } },
-            s.ast.nodeSpan(if_expr.data.node_and_node.@"0"),
+            c.ast.nodeSpan(if_expr.data.node_and_node.@"0"),
         );
         return .poison;
     }
 
-    const jump = try s.emitPatchedJump(.jump_if_false);
+    const jump = try c.emitPatchedJump(.jump_if_false);
 
-    _ = try s.genExpr(scope, if_expr.data.node_and_node.@"1", return_info);
-    s.patchJump(jump);
+    _ = try c.genExpr(scope, if_expr.data.node_and_node.@"1", return_info);
+    c.patchJump(jump);
 
     return .void;
 }
 
-fn genIfElse(s: *Self, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
-    const if_expr = s.ast.getNode(node);
-    const cond_type = try s.genExpr(scope, if_expr.data.node_and_extra.node, return_info);
+fn genIfElse(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
+    const if_expr = c.ast.getNode(node);
+    const cond_type = try c.genExpr(scope, if_expr.data.node_and_extra.node, return_info);
 
-    if (!s.typesEql(cond_type, .bool)) {
-        try s.emitError(
+    if (!c.typesEql(cond_type, .bool)) {
+        try c.emitError(
             .{ .expected_type = .{
                 .expected = .bool,
                 .found = cond_type,
             } },
-            s.ast.nodeSpan(if_expr.data.node_and_node.@"0"),
+            c.ast.nodeSpan(if_expr.data.node_and_node.@"0"),
         );
         return .poison;
     }
 
-    const else_jump = try s.emitPatchedJump(.jump_if_false);
+    const else_jump = try c.emitPatchedJump(.jump_if_false);
 
-    const then_else: Node.IfElse = s.ast.extraData(if_expr.data.node_and_extra.extra, Node.IfElse);
+    const then_else: Node.IfElse = c.ast.extraData(if_expr.data.node_and_extra.extra, Node.IfElse);
 
-    const then_type = try s.genExpr(scope, then_else.then_expr, return_info);
-    const out_jump = try s.emitPatchedJump(.jump);
+    const then_type = try c.genExpr(scope, then_else.then_expr, return_info);
+    const out_jump = try c.emitPatchedJump(.jump);
 
-    s.patchJump(else_jump);
-    const else_type = try s.genExpr(scope, then_else.else_expr, return_info);
+    c.patchJump(else_jump);
+    const else_type = try c.genExpr(scope, then_else.else_expr, return_info);
 
-    s.patchJump(out_jump);
+    c.patchJump(out_jump);
 
-    if (!s.typesCompat(then_type, else_type)) {
-        try s.emitError(
+    if (!c.typesCompat(then_type, else_type)) {
+        try c.emitError(
             .{ .incompatible_if_branch_types = .{
                 .then = then_else.then_expr,
                 .then_type = then_type,
                 .@"else" = then_else.else_expr,
                 .else_type = else_type,
             } },
-            s.ast.nodeSpan(node),
+            c.ast.nodeSpan(node),
         );
         return .poison;
     }
 
-    return s.commonType(then_type, else_type);
+    return c.commonType(then_type, else_type);
 }
 
 fn genFor(
-    s: *Self,
+    c: *Compile,
     scope: *Scope,
     return_info: *const ReturnInfo,
     maybe_cond: Node.OptionalIndex,
     body: Node.Index,
     maybe_post: Node.OptionalIndex,
 ) Error!Type.Ref {
-    const loop_lbl = s.bytecode.items.len;
+    const loop_lbl = c.bytecode.items.len;
     var out_jump: ?Jump = null;
 
     if (maybe_cond.toOptional()) |cond| {
-        const cond_type = try s.genExpr(scope, cond, return_info);
-        if (!s.typesEql(cond_type, .bool)) try s.emitError(
+        const cond_type = try c.genExpr(scope, cond, return_info);
+        if (!c.typesEql(cond_type, .bool)) try c.emitError(
             .{ .expected_type = .{
                 .expected = .bool,
                 .found = cond_type,
             } },
-            s.ast.nodeSpan(cond),
+            c.ast.nodeSpan(cond),
         );
     }
 
-    out_jump = try s.emitPatchedJump(.jump_if_false);
+    out_jump = try c.emitPatchedJump(.jump_if_false);
 
-    _ = try s.genExpr(scope, body, return_info);
+    _ = try c.genExpr(scope, body, return_info);
 
-    if (maybe_post.toOptional()) |post| _ = try s.genAssignment(scope, return_info, post);
+    if (maybe_post.toOptional()) |post| _ = try c.genAssignment(scope, return_info, post);
 
-    try s.emitJumpTo(.jump, loop_lbl);
+    try c.emitJumpTo(.jump, loop_lbl);
 
-    if (out_jump) |jump| s.patchJump(jump);
+    if (out_jump) |jump| c.patchJump(jump);
 
     return .void;
 }

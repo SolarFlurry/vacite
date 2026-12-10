@@ -3,9 +3,9 @@ const std = @import("std");
 const Ast = @import("Ast.zig");
 const Node = Ast.Node;
 const TokenIndex = Ast.TokenIndex;
-const BytecodeGen = @import("BytecodeGen.zig");
-const Symbol = BytecodeGen.Symbol;
-const Type = BytecodeGen.Type;
+const Compile = @import("Compile.zig");
+const Symbol = Compile.Symbol;
+const Type = Compile.Type;
 pub const Builder = @import("Diagnostics/Builder.zig");
 const Lexer = @import("Lexer.zig");
 const Token = Lexer.Token;
@@ -119,9 +119,11 @@ pub const Diagnostic = struct {
     pub fn write(
         s: *const Diagnostic,
         arena: std.mem.Allocator,
-        ast: *const Ast,
+        compile: *const Compile,
         writer: *std.Io.Writer,
     ) error{ WriteFailed, OutOfMemory }!void {
+        const ast = &compile.ast;
+
         var labels_buffer: [4]Label = undefined;
         var labels: std.ArrayList(Label) = .initBuffer(&labels_buffer);
 
@@ -451,11 +453,11 @@ pub fn add(s: *Diagnostics, diag: Diagnostic) std.mem.Allocator.Error!void {
     try s.diagnostics.append(s.gpa, diag);
 }
 
-pub fn reportAll(s: *Diagnostics, ast: *const Ast, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!void {
+pub fn reportAll(s: *Diagnostics, compile: *const Compile, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!void {
     try writer.writeByte('\n');
     for (0..s.diagnostics.len) |i| {
         const diag = s.diagnostics.get(i);
-        try diag.write(s.arena.allocator(), ast, writer);
+        try diag.write(s.arena.allocator(), compile, writer);
         try writer.writeByte('\n');
     }
 }

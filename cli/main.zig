@@ -1,16 +1,16 @@
 const std = @import("std");
 
 const vacite = @import("vacite");
-
-const args_parser = @import("args_parser.zig");
-const Ast = vacite.Ast;
-// TODO: move debug printing code out of library
-const debug = @import("debug.zig");
 const Diagnostics = vacite.Diagnostics;
 const print = vacite.pretty_print.print;
 const Vm = vacite.Vm;
 const Opcode = Vm.Opcode;
+const Compile = vacite.Compile;
 
+const args_parser = @import("args_parser.zig");
+const debug = @import("debug.zig");
+
+// TODO: move debug printing code out of library
 const DebugFlags = packed struct {
     tokens: bool = false,
     ast: bool = false,
@@ -125,24 +125,46 @@ fn run(
 
     _ = try file.readPositionalAll(io, file_contents, 0);
 
-    var diagnostics: Diagnostics = .init(gpa);
-    defer diagnostics.deinit();
+    var diags: Diagnostics = .init(gpa);
+    defer diags.deinit();
 
-    var ast = Ast.parse(gpa, file_contents, writer, &diagnostics) catch |err| {
+    var compile: Compile = .init(gpa, &diags, debug_flags.bytecode);
+    defer compile.deinit();
+
+    compile.parse(file_contents) catch |err| {
         if (err != error.ParseError) return err;
+        try diags.reportAll(&compile, writer);
         return;
     };
-    defer ast.deinit(gpa);
 
-    if (debug_flags.tokens) try debug.debugTokens(&ast);
-    if (debug_flags.ast) try debug.debugAst(&ast);
+    if (debug_flags.tokens) try debug.debugTokens(&compile.ast);
+    if (debug_flags.ast) try debug.debugAst(&compile.ast);
 
-    var vm = ast.genBytecode(gpa, &diagnostics, debug_flags.bytecode) catch |err| {
-        if (err != error.GenError) return err;
-        try diagnostics.reportAll(&ast, writer);
+    const maybe_main_func = try compile.getSymbol("main");
+    if (maybe_main_func) |main_func| {
+        const expected_main_type = try compile.funcType(.void, &.{});
+        if (!compile.typesEql(main_func.type, expected_main_type)) {
+            try compile.emitError(
+                .{ .expected_type = .{
+                    .expected = expected_main_type,
+                    .found = main_func.type,
+                } },
+                compile.ast.nodeSpan(main_func.decl_node.toOptional().?),
+            );
+        }
+    } else {
+        try compile.emitError(.{ .direct_msg = "No `main` entry point function" }, .{ .start = 0, .end = 0 });
+    }
+
+    var vm = compile.toBytecode() catch |err| {
+        if (err != error.SemaError) return err;
+        try diags.reportAll(&compile, writer);
         return;
     };
+
+    compile.deinit();
+
     defer vm.deinit();
 
-    try vm.run(writer);
+    try vm.run(writer, maybe_main_func.?.value.comp_value.constant);
 }

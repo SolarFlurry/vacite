@@ -1,7 +1,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-const BytecodeGen = @import("BytecodeGen.zig");
 const Diagnostics = @import("Diagnostics.zig");
 const Lexer = @import("Lexer.zig");
 const Token = Lexer.Token;
@@ -330,75 +329,9 @@ pub fn parse(
         gpa.free(ast.extra_data);
     }
 
-    result catch |err| {
-        if (err != error.ParseError) return err;
-        try diagnostics.reportAll(&ast, writer);
-        return err;
-    };
+    try result;
 
     return ast;
-}
-
-pub fn genBytecode(
-    s: *Ast,
-    gpa: Allocator,
-    diagnostics: *Diagnostics,
-    should_print_bytecode: bool,
-) BytecodeGen.Error!Vm {
-    var constants_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-
-    var scopes_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-    defer scopes_arena.deinit();
-
-    var bytecode_gen: BytecodeGen = .init(
-        s,
-        gpa,
-        constants_arena.allocator(),
-        scopes_arena.allocator(),
-        diagnostics,
-        should_print_bytecode,
-    );
-
-    defer {
-        bytecode_gen.types.deinit(gpa);
-        bytecode_gen.bytecode.deinit(gpa);
-        bytecode_gen.constants.deinit(gpa);
-        bytecode_gen.types_extra.deinit(gpa);
-        bytecode_gen.deinitNamespaces();
-    }
-
-    bytecode_gen.genBytecode() catch |err| {
-        return err;
-    };
-
-    var vm: Vm = .{
-        .arena = constants_arena,
-        .constants = try bytecode_gen.constants.toOwnedSlice(gpa),
-        .gpa = gpa,
-        .stack = .empty,
-        .instrs = try bytecode_gen.bytecode.toOwnedSlice(gpa),
-        .fp = 0,
-        .pc = 0,
-        .acc = undefined,
-    };
-
-    errdefer {
-        gpa.free(vm.constants);
-        gpa.free(vm.instrs);
-    }
-
-    const bytecode_ptr: [*]const u8 = @ptrCast(vm.constants[
-        bytecode_gen.entry_fn orelse {
-            try diagnostics.add(.{ .level = .@"error", .data = .no_main_func, .span = .{ .start = 0, .end = 0 } });
-            return error.GenError;
-        }
-    ]);
-
-    const func = std.mem.bytesToValue(Vm.Value.Func, bytecode_ptr);
-
-    try vm.pushStackFrame(func, 0);
-
-    return vm;
 }
 
 pub fn deinit(s: *Ast, gpa: std.mem.Allocator) void {
