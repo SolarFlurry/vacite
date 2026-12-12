@@ -45,8 +45,8 @@ pub fn build(b: *std.Build) !void {
     vacite_cli_run.addPassthruArgs();
 
     const gen_header = genHeader(b);
-    const install_step = b.getInstallStep();
-    install_step.dependOn(&gen_header.step);
+    const header_step = b.step("header", "Generate the header files");
+    header_step.dependOn(&gen_header.step);
 
     const run_step = b.step("run", "Run the resulting binary");
     run_step.dependOn(&vacite_cli_run.step);

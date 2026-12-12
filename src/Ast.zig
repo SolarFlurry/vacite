@@ -283,7 +283,6 @@ pub fn extraDataSlice(s: Ast, range: ExtraRange, comptime T: type) []const T {
 pub fn parse(
     gpa: Allocator,
     source: [:0]const u8,
-    writer: *std.Io.Writer,
     diagnostics: *Diagnostics,
 ) (Parser.Error || error{WriteFailed})!Ast {
     var tokens: TokenList = .empty;

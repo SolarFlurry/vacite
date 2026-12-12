@@ -1110,11 +1110,6 @@ fn genExpr(c: *Compile, scope: *Scope, expr: Node.Index, return_info: *const Ret
         },
         .infix_op => try c.genBinOp(scope, node, return_info),
         .prefix_op => try c.genUnOp(scope, return_info, expr),
-        .member_access => {
-            const lhs_type = try c.genExpr(scope, node.data.node_and_tok.node, return_info);
-            _ = lhs_type;
-            @panic("Runtime member access not implemented yet");
-        },
         .forever => try c.genFor(scope, return_info, .none, node.data.node, .none),
         .for_cond => try c.genFor(
             scope,
@@ -1366,8 +1361,6 @@ fn genLvalExpr(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type
             );
             return .{ .poison, 0 };
         },
-
-        .member_access => @panic("member access lvalue not implemented yet"),
 
         .identifier => {
             const ident = c.ast.tokenString(lvalue.main_token);
