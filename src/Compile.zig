@@ -53,10 +53,22 @@ pub fn init(
     diags: *Diagnostics,
     should_print_bytecode: bool,
 ) Compile {
+    var result: Compile = undefined;
+    initInPlace(gpa, diags, should_print_bytecode, &result);
+
+    return result;
+}
+
+pub fn initInPlace(
+    gpa: Allocator,
+    diags: *Diagnostics,
+    should_print_bytecode: bool,
+    out: *Compile,
+) void {
     const scope_arena: Arena = .init(std.heap.page_allocator);
     const constants_arena: Arena = .init(std.heap.page_allocator);
 
-    return .{
+    out.* = .{
         .ast = undefined,
         .gpa = gpa,
         .diags = diags,

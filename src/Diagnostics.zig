@@ -6,7 +6,6 @@ const TokenIndex = Ast.TokenIndex;
 const Compile = @import("Compile.zig");
 const Symbol = Compile.Symbol;
 const Type = Compile.Type;
-pub const Builder = @import("Diagnostics/Builder.zig");
 const Lexer = @import("Lexer.zig");
 const Token = Lexer.Token;
 const Span = Lexer.Span;
@@ -30,12 +29,6 @@ pub fn init(gpa: std.mem.Allocator) Diagnostics {
 pub fn deinit(s: *Diagnostics) void {
     s.diagnostics.deinit(s.gpa);
     s.arena.deinit();
-}
-
-pub fn build(s: *Diagnostics) Builder {
-    return .{
-        .diagnostics = s,
-    };
 }
 
 fn tokenString(ast: *const Ast, tok: Ast.TokenIndex) []const u8 {
