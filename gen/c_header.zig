@@ -1,4 +1,4 @@
-//! This file generates the C Header files from `src/c.zig`
+//! This file generates the C Header files from `src/c.zig` to `include/vacite.h`
 
 const std = @import("std");
 const c = @import("c_api");
@@ -80,6 +80,9 @@ pub fn main(init: std.process.Init) !u8 {
     const writer = &file_writer.interface;
 
     try writer.writeAll(
+        \\#ifndef VACITE_H
+        \\#define VACITE_H
+        \\
         \\#include <stdlib.h>
         \\
         \\#define vac_STR(cstr) (vac_String){.len = sizeof(cstr)-1, .ptr = cstr}
@@ -156,6 +159,8 @@ pub fn main(init: std.process.Init) !u8 {
 
         try writer.writeAll(");\n");
     }
+
+    try writer.writeAll("\n#endif\n");
 
     return 0;
 }

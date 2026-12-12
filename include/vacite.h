@@ -1,3 +1,6 @@
+#ifndef VACITE_H
+#define VACITE_H
+
 #include <stdlib.h>
 
 #define vac_STR(cstr) (vac_String){.len = sizeof(cstr)-1, .ptr = cstr}
@@ -48,3 +51,5 @@ vac_Error vac_to_bytecode(vac_Compile*, vac_Vm*);
 void vac_vm_run(vac_Vm*, uint32_t);
 
 void vac_vm_deinit(vac_Vm*);
+
+#endif
