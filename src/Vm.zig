@@ -83,8 +83,6 @@ pub const Opcode = enum(u8) {
     jump,
     call,
 
-    str_write,
-
     // widths
     width16,
     width32,
@@ -134,7 +132,7 @@ pub fn deinit(s: *Vm) void {
     s.gpa.free(s.constants);
 }
 
-pub fn pushStackFrame(s: *Vm, func_data: Value.Func, fp_offset: usize) error{OutOfMemory}!void {
+pub fn pushStackFrame(s: *Vm, func_data: Value.Func, fp_offset: usize) std.mem.Allocator.Error!void {
     const stack_frame: StackFrameHeader = .{
         .callee_pc = s.pc,
         .fp_offset = fp_offset,
@@ -200,7 +198,12 @@ fn readBytes(s: *Vm, comptime T: type, width: u8) T {
     }
 }
 
-pub fn run(s: *Vm, writer: *std.Io.Writer, start_fn: Value.Func) error{ WriteFailed, OutOfMemory }!void {
+pub fn run(s: *Vm, start_fn: Value.Func) std.mem.Allocator.Error!void {
+    var buf: [256]u8 = undefined;
+    var stderr = std.debug.lockStderr(&buf);
+    defer std.debug.unlockStderr();
+    const writer = &stderr.file_writer.interface;
+
     try s.pushStackFrame(start_fn, 0);
 
     while (true) {
@@ -285,14 +288,14 @@ pub fn run(s: *Vm, writer: *std.Io.Writer, start_fn: Value.Func) error{ WriteFai
             .bool_not => s.acc.bool = !s.acc.bool,
 
             .func_return => {
-                try writer.writeAll("returned: ");
+                writer.writeAll("returned: ") catch {};
 
                 const bytes = std.mem.asBytes(&s.acc);
 
-                for (bytes) |byte| try writer.print("{x:0>2} ", .{byte});
-                try writer.writeAll("  ");
-                for (bytes) |byte| if (byte >= 21 and byte <= 126) try writer.writeByte(byte) else try writer.writeByte('.');
-                try writer.writeByte('\n');
+                for (bytes) |byte| writer.print("{x:0>2} ", .{byte}) catch {};
+                writer.writeAll("  ") catch {};
+                for (bytes) |byte| if (byte >= 21 and byte <= 126) writer.writeByte(byte) catch {} else writer.writeByte('.') catch {};
+                writer.writeByte('\n') catch {};
 
                 const stack_frame = s.currentStackFrame();
 
@@ -323,14 +326,6 @@ pub fn run(s: *Vm, writer: *std.Io.Writer, start_fn: Value.Func) error{ WriteFai
                 const func = std.mem.bytesAsValue(Value.Func, func_ptr);
 
                 try s.pushStackFrame(func.*, fp_offset);
-            },
-
-            .str_write => {
-                const raw_ptr: [*]const u8 = @ptrCast(s.acc.heap_obj);
-                const len = std.mem.readInt(usize, raw_ptr[0..@sizeOf(usize)], .native);
-                const bytes = raw_ptr[@sizeOf(usize) .. @sizeOf(usize) + len];
-
-                try writer.writeAll(bytes);
             },
 
             // else => {

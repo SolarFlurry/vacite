@@ -165,7 +165,7 @@ fn run(
 
     defer vm.deinit();
 
-    try vm.run(writer, start_fn);
+    try vm.run(start_fn);
 
     return 0;
 }

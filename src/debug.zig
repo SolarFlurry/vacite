@@ -88,7 +88,6 @@ pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
                     .int_less => try writer.print("ilt : acc = (acc < {f})", .{reg(s, i + 1, w)}),
                     .int_less_or_equal => try writer.print("ilte : acc = (acc <= {f})", .{reg(s, i + 1, w)}),
                     .bool_not => try writer.print("lnot : acc = !acc", .{}),
-                    .str_write => try writer.writeAll("write"),
                 }
             },
             else => unreachable,
@@ -102,7 +101,6 @@ pub fn debugBytecode(s: []const u8, instrs_offset: usize) !void {
 
 fn getInstrLength(instr: Opcode.Instr, width: u8) usize {
     switch (instr) {
-        .str_write,
         .func_return,
         .load_true,
         .load_false,

@@ -126,15 +126,7 @@ pub export fn vac_to_bytecode(c: *Compile, out: *Vm) Error {
 }
 
 pub export fn vac_vm_run(vm: *Vm, start_fn: Func) void {
-    var threaded: std.Io.Threaded = .init_single_threaded;
-    defer threaded.deinit();
-
-    var buf: [256]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(threaded.io(), &buf);
-    defer stdout_writer.flush() catch {};
-    const writer = &stdout_writer.interface;
-
-    vm.asPtr().run(writer, start_fn.to()) catch std.process.exit(1);
+    vm.asPtr().run(start_fn.to()) catch std.process.exit(1);
 }
 
 pub export fn vac_vm_deinit(vm: *Vm) void {
