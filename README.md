@@ -77,10 +77,8 @@ int main() {
     }
 
     vac_Symbol main_sym;
-    if (!vac_get_symbol(&c, vac_STR("main"), &main_sym)) {
-        deinit(&c, &diags);
-        return 1;
-    }
+    vac_expect_symbol(&c, vac_STR("main"), &main_sym);
+    vac_Func main_func = vac_expect_func(&c, main_sym, vac_Type_VOID, 0, NULL);
 
     vac_Vm vm;
     if (vac_to_bytecode(&c, &vm) != vac_OK) {
@@ -90,7 +88,7 @@ int main() {
 
     deinit(&c, &diags);
 
-    vac_vm_run(&vm, 0);
+    vac_vm_run(&vm, main_func);
     vac_vm_deinit(&vm);
 
     return 0;
