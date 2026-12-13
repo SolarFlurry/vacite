@@ -237,6 +237,7 @@ pub fn tokenString(s: *const Ast, token: TokenIndex) []const u8 {
 }
 
 pub fn nodeSpan(s: *const Ast, node: Node.Index) Span {
+    if (node == .root) return .{ .start = 0, .end = 0 };
     const data = s.getNode(node);
     return s.tokenSpan(data.main_token);
 }
@@ -284,7 +285,7 @@ pub fn parse(
     gpa: Allocator,
     source: [:0]const u8,
     diagnostics: *Diagnostics,
-) (Parser.Error || error{WriteFailed})!Ast {
+) Parser.Error!Ast {
     var tokens: TokenList = .empty;
 
     errdefer {

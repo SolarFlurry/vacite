@@ -16,7 +16,7 @@ const Span = vacite.Lexer.Span;
 const Token = vacite.Lexer.Token;
 const Opcode = Vm.Opcode;
 
-pub const Error = Allocator.Error || std.Io.Writer.Error;
+pub const Error = Allocator.Error;
 
 const Compile = @This();
 
@@ -129,6 +129,18 @@ pub fn toBytecode(compile: *Compile) error{ SemaError, OutOfMemory }!Vm {
     return vm;
 }
 
+pub fn expectSymbol(c: *Compile, ident: []const u8) Error!Symbol {
+    return try c.getSymbol(ident) orelse {
+        try c.emitError(
+            .{ .direct_msg = try c.diags.arena.allocator().print("No '{s}' variable or declaration found", .{
+                ident,
+            }) },
+            .{ .start = 0, .end = 0 },
+        );
+        return .nullVal(.none);
+    };
+}
+
 pub fn getSymbol(c: *Compile, ident: []const u8) Error!?Symbol {
     var root_scope: Scope.Root = .{};
     var top_scope: Scope.Container = .{
@@ -137,6 +149,30 @@ pub fn getSymbol(c: *Compile, ident: []const u8) Error!?Symbol {
     };
 
     return top_scope.base.getSymbol(c, ident);
+}
+
+pub fn expectSymbolType(c: *Compile, symbol: Symbol, expect_type: Type.Ref) Error!bool {
+    if (!c.typesEql(symbol.type, expect_type)) {
+        try c.emitError(.{ .expected_type = .{
+            .expected = expect_type,
+            .found = symbol.type,
+        } }, c.ast.nodeSpan(symbol.declNode()));
+        return false;
+    }
+    return true;
+}
+
+pub fn expectSymbolFunc(
+    c: *Compile,
+    symbol: Symbol,
+    ret_type: Type.Ref,
+    param_types: []const Type.Ref,
+) Error!Vm.Value.Func {
+    if (symbol.type == .poison) return undefined;
+    if (!try c.expectSymbolType(symbol, try c.funcType(ret_type, param_types))) return undefined;
+
+    const func_ptr: *const Vm.Value.Func = @ptrCast(@alignCast(c.constants.items[symbol.value.comp_value.constant]));
+    return func_ptr.*;
 }
 
 pub fn emitError(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
@@ -251,6 +287,10 @@ pub const Symbol = struct {
             .is_mutable = false,
             .decl_node = decl_node,
         };
+    }
+
+    pub fn declNode(s: Symbol) Node.Index {
+        return s.decl_node.toOptional() orelse .root;
     }
 
     pub fn init(ref: Type.Ref, value: Value, decl_node: Node.OptionalIndex) Symbol {
@@ -903,10 +943,10 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     if (c.last_emitted.instr != .func_return) try c.emitOp(.func_return);
 
     if (c.should_print_bytecode) {
-        try debug.debugBytecode(
+        debug.debugBytecode(
             c.bytecode.items,
             bytecode_offset,
-        );
+        ) catch {};
 
         std.debug.print("\n", .{});
     }

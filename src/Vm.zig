@@ -200,9 +200,8 @@ fn readBytes(s: *Vm, comptime T: type, width: u8) T {
     }
 }
 
-pub fn run(s: *Vm, writer: *std.Io.Writer, start_fn: u32) error{ WriteFailed, OutOfMemory }!void {
-    const bytecode_ptr: [*]const u8 = @ptrCast(s.constants[start_fn]);
-    try s.pushStackFrame(std.mem.bytesToValue(Vm.Value.Func, bytecode_ptr), 0);
+pub fn run(s: *Vm, writer: *std.Io.Writer, start_fn: Value.Func) error{ WriteFailed, OutOfMemory }!void {
+    try s.pushStackFrame(start_fn, 0);
 
     while (true) {
         const start_pc = s.pc;

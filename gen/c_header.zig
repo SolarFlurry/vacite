@@ -1,4 +1,5 @@
 //! This file generates the C Header files from `src/c.zig` to `include/vacite.h`
+//! TODO: get the type sizes accurate on 32-bit systems
 
 const std = @import("std");
 const c = @import("c_api");
@@ -119,7 +120,13 @@ pub fn main(init: std.process.Init) !u8 {
                 continue;
             }
 
-            if (type_info != .@"struct" or type_info.@"struct".layout != .@"extern") continue;
+            if (type_info != .@"struct" or type_info.@"struct".layout != .@"extern") {
+                try writer.print("\ntypedef {f} {s};\n", .{
+                    typeFmt(decl, empty_type_map),
+                    name,
+                });
+                continue;
+            }
 
             try writer.print("\ntypedef struct {s} {{\n", .{name});
 
