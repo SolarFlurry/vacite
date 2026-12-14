@@ -17,6 +17,13 @@ nodes: NodeList.Slice,
 tokens: TokenList.Slice,
 extra_data: []u32,
 
+pub const init: Ast = .{
+    .source = "",
+    .nodes = .empty,
+    .tokens = .empty,
+    .extra_data = &.{},
+};
+
 pub const TokenList = std.MultiArrayList(Token);
 pub const TokenIndex = u32;
 

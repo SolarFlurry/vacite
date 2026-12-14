@@ -69,7 +69,7 @@ pub fn initInPlace(
     const constants_arena: Arena = .init(std.heap.page_allocator);
 
     out.* = .{
-        .ast = undefined,
+        .ast = .init,
         .gpa = gpa,
         .diags = diags,
         .scope_arena = scope_arena,
@@ -100,6 +100,7 @@ pub fn deinit(c: *Compile) void {
 }
 
 pub fn parse(compile: *Compile, source: [:0]const u8) (Parser.Error || Error)!void {
+    compile.ast.source = source;
     compile.ast = try .parse(compile.gpa, source, compile.diags);
     try compile.genBytecode();
 }
