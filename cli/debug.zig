@@ -125,10 +125,13 @@ fn printNode(s: *const Ast, writer: *std.Io.Writer, node_i: Node.Index, indent: 
             try printNode(s, writer, data.node_and_extra.node, indent + 1);
         },
         .func_decl => {
-            const ident = s.tokens.get(node.main_token + 1);
-            try print(writer, " `{s}`:\n", .{s.source[ident.loc.start..ident.loc.end]});
+            try print(writer, " `{s}`:\n", .{s.tokenString(node.main_token + 1)});
             try printNode(s, writer, data.node_and_node.@"0", indent + 1);
             try printNode(s, writer, data.node_and_node.@"1", indent + 1);
+        },
+        .extern_func_decl => {
+            try print(writer, " `{s}`:\n", .{s.tokenString(node.main_token + 2)});
+            try printNode(s, writer, data.node, indent + 1);
         },
         .func_call => {
             try print(writer, ":\n", .{});

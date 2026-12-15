@@ -180,8 +180,9 @@ fn parseContainerMembers(p: *Parser) Error!ExtraRange {
 
     while (true) {
         const node = switch (p.tokenTag(p.tok_i)) {
-            .keyword_let,
             .keyword_func,
+            .keyword_extern,
+            .keyword_let,
             .keyword_var,
             => try p.parseDecl(),
             .eof, .r_brace => break,
@@ -211,7 +212,9 @@ fn parseContainerMembers(p: *Parser) Error!ExtraRange {
 
 fn parseDecl(p: *Parser) Error!Node.Index {
     switch (p.tokenTag(p.tok_i)) {
-        .keyword_func => return p.parseFuncDecl(),
+        .keyword_extern,
+        .keyword_func,
+        => return p.parseFuncDecl(),
         .keyword_let,
         .keyword_var,
         => return p.parseVarDecl(),
@@ -244,7 +247,8 @@ fn parseVarDecl(p: *Parser) Error!Node.Index {
 }
 
 fn parseFuncDecl(p: *Parser) Error!Node.Index {
-    const fn_token = p.eatToken(.keyword_func) orelse unreachable;
+    const maybe_extern_token = p.eatToken(.keyword_extern);
+    const func_token = try p.expectToken(.keyword_func);
 
     const func_node_idx = try p.reserveNode();
 
@@ -258,6 +262,24 @@ fn parseFuncDecl(p: *Parser) Error!Node.Index {
     const return_type = try p.parseTypeExpr() orelse return p.failError(.{
         .expected_expr = p.tokenTag(p.tok_i),
     }, p.tokenSpan(p.tok_i));
+
+    const func_proto = p.setNode(func_node_idx, .{
+        .kind = .func_proto,
+        .main_token = func_token,
+        .data = .{ .node_and_extra = .{
+            .node = return_type,
+            .extra = try p.addExtraStruct(params),
+        } },
+    });
+
+    if (maybe_extern_token) |extern_token| {
+        return p.addNode(.{
+            .kind = .extern_func_decl,
+            .main_token = extern_token,
+            .data = .{ .node = func_proto },
+        });
+    }
+
     const block = try p.parseBlock() orelse return p.failToken(
         .{ .expected_token = .{
             .unexpected = p.tokenTag(p.tok_i),
@@ -267,16 +289,9 @@ fn parseFuncDecl(p: *Parser) Error!Node.Index {
     );
 
     return p.addNode(.{
-        .main_token = fn_token,
+        .main_token = func_token,
         .data = .{ .node_and_node = .{
-            p.setNode(func_node_idx, .{
-                .main_token = fn_token,
-                .data = .{ .node_and_extra = .{
-                    .node = return_type,
-                    .extra = try p.addExtraStruct(params),
-                } },
-                .kind = .func_proto,
-            }),
+            func_proto,
             block,
         } },
         .kind = .func_decl,

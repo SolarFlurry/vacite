@@ -52,6 +52,12 @@ pub const Node = struct {
         ///   node: func_proto
         ///   opt: block
         func_decl,
+        /// extern func name(param1 T, param2 Q) R
+        ///
+        /// main_token: `extern`
+        /// data: node
+        ///   node: func_proto
+        extern_func_decl,
         /// main_token: `func`
         /// data: node_and_extra
         ///   node: the return type expr

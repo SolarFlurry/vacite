@@ -788,9 +788,13 @@ pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Erro
     // do the first forward pass before generating the declarations
     for (c.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
         const decl = c.ast.getNode(decl_node);
-        assert(decl.kind == .var_decl or decl.kind == .func_decl);
+        assert(decl.kind == .var_decl or decl.kind == .func_decl or decl.kind == .extern_func_decl);
 
-        const ident = c.ast.tokenString(decl.main_token + 1);
+        const ident = switch (decl.kind) {
+            .var_decl, .func_decl => c.ast.tokenString(decl.main_token + 1),
+            .extern_func_decl => c.ast.tokenString(decl.main_token + 2),
+            else => unreachable,
+        };
         const slot = decls_map.getOrPutAssumeCapacity(ident);
         if (slot.found_existing) {
             try c.emitError(.{ .name_defined_multiple_times = .{
@@ -817,6 +821,7 @@ pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Erro
 fn genDecl(c: *Compile, scope: *Scope, decl: Node.Index) Error!Symbol {
     const node = c.ast.getNode(decl);
     switch (node.kind) {
+        .extern_func_decl => return c.genFuncProto(scope, c.ast.getNode(decl).data.node),
         .func_decl => return c.genFuncProto(scope, c.ast.getNode(decl).data.node_and_node.@"0"),
         .var_decl => return c.genContainerVarDecl(scope, decl),
         else => unreachable,
@@ -871,14 +876,20 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     defer c.stack_size = before_stack_size;
 
     const decl = c.ast.getNode(node);
-    assert(decl.kind == .func_decl);
-
-    const func_proto = c.ast.getNode(decl.data.node_and_node.@"0");
-
     const container = scope.cast(Scope.Container);
     const slot = c.getNamespace(container.namespace)
         .decls
         .getOrPutAssumeCapacity(c.ast.tokenString(decl.main_token + 1));
+
+    if (decl.kind == .extern_func_decl) {
+        if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node);
+        slot.value_ptr.analysed.decl_node = node.toOptional();
+        return;
+    }
+
+    assert(decl.kind == .func_decl);
+
+    const func_proto = c.ast.getNode(decl.data.node_and_node.@"0");
 
     if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node_and_node.@"0");
     assert(slot.value_ptr.* == .analysed);
@@ -1247,6 +1258,7 @@ fn genExpr(c: *Compile, scope: *Scope, expr: Node.Index, return_info: *const Ret
         .if_else => return c.genIfElse(scope, return_info, expr),
         .var_decl,
         .func_decl,
+        .extern_func_decl,
         .func_proto,
         .root,
         => unreachable,
@@ -1375,6 +1387,7 @@ fn genLvalExpr(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type
     const lvalue = c.ast.getNode(node);
     switch (lvalue.kind) {
         .func_decl,
+        .extern_func_decl,
         .func_proto,
         .root,
         .var_decl,
