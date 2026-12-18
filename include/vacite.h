@@ -3,8 +3,8 @@
 
 #include <stdlib.h>
 
-#define vac_STR(cstr) (vac_String){.len = sizeof(cstr)-1, .ptr = cstr}
-#define vac_ZSTR(cstr) (vac_ZString){.len = sizeof(cstr)-1, .ptr = cstr}
+#define vac_STR(cstr) (vac_String){.len = sizeof("" cstr "")-1, .ptr = cstr}
+#define vac_ZSTR(cstr) (vac_ZString){.len = sizeof("" cstr "")-1, .ptr = cstr}
 
 typedef struct vac_Compile {
     alignas(8) uint8_t raw[360];
