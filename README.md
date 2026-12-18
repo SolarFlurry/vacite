@@ -58,6 +58,7 @@ Minimal working example:
 
 ```c
 #include <vacite.h>
+#include <stdio.h>
 
 void builtin_print(vac_Vm *vm) {
     vac_Value arg0 = vac_vm_get_param(vm, 0, 1);

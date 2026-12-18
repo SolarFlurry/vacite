@@ -119,7 +119,9 @@ pub fn main(init: std.process.Init) !u8 {
         \\#ifndef VACITE_H
         \\#define VACITE_H
         \\
-        \\#include <stdlib.h>
+        \\#include <stdint.h>
+        \\#include <stddef.h>
+        \\#include <stdbool.h>
         \\
         \\#define vac_STR(cstr) (vac_String){.len = sizeof("" cstr "")-1, .ptr = cstr}
         \\#define vac_ZSTR(cstr) (vac_ZString){.len = sizeof("" cstr "")-1, .ptr = cstr}
