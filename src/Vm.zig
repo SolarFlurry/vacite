@@ -37,9 +37,12 @@ pub const Value = extern union {
         len: usize,
     };
 
-    pub const Func = struct {
-        bytecode_offset: usize,
-        reg_file_size: usize,
+    pub const Func = union(enum) {
+        bytecode: struct {
+            offset: u32,
+            reg_file_size: u32,
+        },
+        extern_func: *const fn (*Vm) callconv(.c) void,
     };
 };
 
@@ -132,22 +135,30 @@ pub fn deinit(s: *Vm) void {
     s.gpa.free(s.constants);
 }
 
+pub fn readString(s: *Vm, value: Value) []const u8 {
+    _ = s;
+    const str_ptr: [*]align(@alignOf(Value.StringHeader)) const u8 = @ptrCast(@alignCast(value.heap_obj));
+    const str_header: *const Value.StringHeader = @ptrCast(str_ptr);
+    return str_ptr[@sizeOf(Value.StringHeader) .. @sizeOf(Value.StringHeader) + str_header.len];
+}
+
 pub fn pushStackFrame(s: *Vm, func_data: Value.Func, fp_offset: usize) std.mem.Allocator.Error!void {
+    if (func_data == .extern_func) return;
     const stack_frame: StackFrameHeader = .{
         .callee_pc = s.pc,
         .fp_offset = fp_offset,
     };
 
     const new_fp = s.fp + fp_offset;
-    try s.stack.ensureTotalCapacity(s.gpa, new_fp + 2 + func_data.reg_file_size);
-    s.stack.items.len = new_fp + 2 + func_data.reg_file_size;
+    try s.stack.ensureTotalCapacity(s.gpa, new_fp + 2 + func_data.bytecode.reg_file_size);
+    s.stack.items.len = new_fp + 2 + func_data.bytecode.reg_file_size;
 
     s.fp = new_fp;
 
     s.stack.items[s.fp] = stack_frame.callee_pc;
     s.stack.items[s.fp + 1] = stack_frame.fp_offset;
 
-    s.pc = func_data.bytecode_offset;
+    s.pc = func_data.bytecode.offset;
 }
 
 pub fn currentStackFrame(s: *Vm) StackFrameHeader {
@@ -157,12 +168,16 @@ pub fn currentStackFrame(s: *Vm) StackFrameHeader {
     };
 }
 
-fn getReg(s: *Vm, reg: isize) Value {
+pub fn getParam(s: *Vm, param_idx: isize, total_params: isize) Value {
+    return s.getReg(param_idx - total_params - 2);
+}
+
+pub fn getReg(s: *Vm, reg: isize) Value {
     const start: isize = @intCast(s.fp + 2);
     return .fromUsize(s.stack.items[@intCast(start + reg)]);
 }
 
-fn setReg(s: *Vm, reg: isize, value: Value) void {
+pub fn setReg(s: *Vm, reg: isize, value: Value) void {
     const start: isize = @intCast(s.fp + 2);
     s.stack.items[@intCast(start + reg)] = value.toUsize();
 }
@@ -325,7 +340,12 @@ pub fn run(s: *Vm, start_fn: Value.Func) std.mem.Allocator.Error!void {
                 const func_ptr: [*]const u8 = @ptrCast(s.acc.heap_obj);
                 const func = std.mem.bytesAsValue(Value.Func, func_ptr);
 
-                try s.pushStackFrame(func.*, fp_offset);
+                if (func.* == .extern_func) {
+                    s.fp += fp_offset;
+                    s.stack.items.len = s.fp;
+                    func.extern_func(s);
+                    s.fp -= fp_offset;
+                } else try s.pushStackFrame(func.*, fp_offset);
             },
 
             // else => {

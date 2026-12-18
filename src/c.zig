@@ -27,13 +27,30 @@ pub const Compile = ToCType(vacite.Compile);
 pub const Diagnostics = ToCType(vacite.Diagnostics);
 pub const Symbol = ToCType(vacite.Compile.Symbol);
 pub const Vm = ToCType(vacite.Vm);
+pub const Value = ToCType(vacite.Vm.Value);
 pub const Func = ToCType(vacite.Vm.Value.Func);
 pub const Type = u32;
 pub const String = extern struct {
     len: usize,
+    ptr: [*]const c_char,
+
+    pub fn toSlice(s: String) []const u8 {
+        return @ptrCast(s.ptr[0..s.len]);
+    }
+
+    pub fn fromSlice(slice: []const u8) String {
+        return .{
+            .len = slice.len,
+            .ptr = @ptrCast(slice.ptr),
+        };
+    }
+};
+
+pub const ZString = extern struct {
+    len: usize,
     ptr: [*:0]const c_char,
 
-    pub fn toSlice(s: String) [:0]const u8 {
+    pub fn toSlice(s: ZString) [:0]const u8 {
         return @ptrCast(s.ptr[0..s.len]);
     }
 };
@@ -84,7 +101,7 @@ pub export fn vac_deinit(c: *Compile) void {
     c.asPtr().deinit();
 }
 
-pub export fn vac_parse(c: *Compile, source: String) Error {
+pub export fn vac_parse(c: *Compile, source: ZString) Error {
     c.asPtr().parse(source.toSlice()) catch |err| switch (err) {
         error.ParseError => return .PARSE_ERROR,
         error.OutOfMemory => std.process.exit(1),
@@ -107,7 +124,27 @@ pub export fn vac_expect_func(
         symbol.to(),
         @fromBackingInt(ret_type),
         @ptrCast(params[0..num_of_params]),
-    ) catch undefined);
+    ) catch |err| switch (err) {
+        error.OutOfMemory => std.process.exit(1),
+    });
+}
+
+pub export fn vac_link_func(
+    c: *Compile,
+    symbol: Symbol,
+    func_to_link: *const fn (vm: *Vm) callconv(.c) void,
+    ret_type: Type,
+    num_of_params: u32,
+    params: [*]const Type,
+) void {
+    c.asPtr().linkFunc(
+        symbol.to(),
+        @ptrCast(func_to_link),
+        @fromBackingInt(ret_type),
+        @ptrCast(params[0..num_of_params]),
+    ) catch |err| switch (err) {
+        error.OutOfMemory => std.process.exit(1),
+    };
 }
 
 pub export fn vac_get_symbol(c: *Compile, symbol: String, out: *Symbol) bool {
@@ -123,6 +160,14 @@ pub export fn vac_to_bytecode(c: *Compile, out: *Vm) Error {
         error.OutOfMemory => std.process.exit(1),
     };
     return .OK;
+}
+
+pub export fn vac_vm_get_param(vm: *Vm, param_idx: i32, params_count: i32) Value {
+    return .from(vm.asPtr().getParam(param_idx, params_count));
+}
+
+pub export fn vac_vm_read_str(vm: *Vm, value: Value) String {
+    return .fromSlice(vm.asPtr().readString(value.to()));
 }
 
 pub export fn vac_vm_run(vm: *Vm, start_fn: Func) void {

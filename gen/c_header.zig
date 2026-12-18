@@ -33,45 +33,80 @@ fn TypeStringMap(comptime entries: []const TypeEntry) type {
     };
 }
 
-pub fn typeFmt(comptime T: type, comptime TypeMap: type) TypeFmt {
-    return .{ .T = T, .TypeMap = TypeMap };
+pub fn typeFmt(
+    comptime T: type,
+    comptime TypeMap: type,
+    inner_decl: []const u8,
+    arena: std.mem.Allocator,
+) TypeFmt(TypeMap, T) {
+    return .{
+        .inner_decl = inner_decl,
+        .arena = arena,
+    };
 }
 
-const TypeFmt = struct {
-    TypeMap: type,
-    T: type,
+fn TypeFmt(comptime TypeMap: type, comptime T: type) type {
+    return struct {
+        inner_decl: []const u8,
+        arena: std.mem.Allocator,
 
-    pub fn format(comptime fmt: TypeFmt, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        const T = fmt.T;
-
-        switch (T) {
-            usize => try writer.writeAll("size_t"),
-            isize => try writer.writeAll("ptrdiff_t"),
-            c_char => try writer.writeAll("char"),
-            c_int => try writer.writeAll("int"),
-            else => {
-                const type_info = @typeInfo(T);
-                switch (type_info) {
-                    .int => |int| {
-                        try writer.print("{s}int{d}_t", .{
-                            if (int.signedness == .signed) "" else "u",
-                            int.bits,
-                        });
-                        return;
-                    },
-                    .bool => try writer.writeAll("bool"),
-                    .pointer => |pointer| {
-                        if (pointer.attrs.@"const") try writer.writeAll("const ");
-                        try writer.print("{f}*", .{typeFmt(pointer.child, fmt.TypeMap)});
-                    },
-                    else => try writer.writeAll(fmt.TypeMap.get(T) orelse @typeName(T)),
-                }
-            },
+        pub fn format(fmt: @This(), writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            fmt.print(writer) catch return error.WriteFailed;
         }
-    }
-};
+
+        fn printAtomicType(fmt: @This(), type_name: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            if (fmt.inner_decl.len == 0) {
+                try writer.writeAll(type_name);
+                return;
+            }
+            try writer.print("{s} {s}", .{ type_name, fmt.inner_decl });
+        }
+
+        fn print(fmt: @This(), writer: *std.Io.Writer) error{ OutOfMemory, WriteFailed }!void {
+            switch (T) {
+                usize => try fmt.printAtomicType("size_t", writer),
+                isize => try fmt.printAtomicType("ptrdiff_t", writer),
+                c_char => try fmt.printAtomicType("char", writer),
+                c_int => try fmt.printAtomicType("int", writer),
+                else => {
+                    const type_info = @typeInfo(T);
+                    switch (type_info) {
+                        .int => |int| {
+                            try writer.print("{s}int{d}_t {s}", .{
+                                if (int.signedness == .signed) "" else "u",
+                                int.bits,
+                                fmt.inner_decl,
+                            });
+                            return;
+                        },
+                        .pointer => |pointer| {
+                            try typeFmt(pointer.child, TypeMap, try fmt.arena.print("{s}*{s}", .{
+                                if (pointer.attrs.@"const" and @typeInfo(pointer.child) != .@"fn") "const " else "",
+                                fmt.inner_decl,
+                            }), fmt.arena).format(writer);
+                        },
+                        .@"fn" => |func| {
+                            try writer.print("{f} ({s})(", .{
+                                typeFmt(func.return_type.?, TypeMap, "", fmt.arena),
+                                fmt.inner_decl,
+                            });
+
+                            inline for (func.param_types, 0..) |param_type, i| {
+                                if (i > 0) try writer.writeAll(", ");
+                                try typeFmt(param_type.?, TypeMap, "", fmt.arena).format(writer);
+                            }
+                            try writer.writeByte(')');
+                        },
+                        else => try fmt.printAtomicType((TypeMap.get(T) orelse @typeName(T)), writer),
+                    }
+                },
+            }
+        }
+    };
+}
 
 pub fn main(init: std.process.Init) !u8 {
+    const arena = init.arena.allocator();
     const file = try std.Io.Dir.cwd().createFile(init.io, "include/vacite.h", .{});
 
     var writer_buf: [256]u8 = undefined;
@@ -87,6 +122,7 @@ pub fn main(init: std.process.Init) !u8 {
         \\#include <stdlib.h>
         \\
         \\#define vac_STR(cstr) (vac_String){.len = sizeof(cstr)-1, .ptr = cstr}
+        \\#define vac_ZSTR(cstr) (vac_ZString){.len = sizeof(cstr)-1, .ptr = cstr}
         \\
     );
 
@@ -104,9 +140,9 @@ pub fn main(init: std.process.Init) !u8 {
             entries = entries ++ .{.{ decl, name }};
 
             if (type_info == .@"enum") {
-                try writer.print("\ntypedef enum {s} : {f} {{\n", .{
+                try writer.print("\ntypedef enum {s} : {f}{{\n", .{
                     name,
-                    typeFmt(type_info.@"enum".tag_type, empty_type_map),
+                    typeFmt(type_info.@"enum".tag_type, empty_type_map, "", arena),
                 });
                 inline for (
                     type_info.@"enum".field_names,
@@ -121,9 +157,8 @@ pub fn main(init: std.process.Init) !u8 {
             }
 
             if (type_info != .@"struct" or type_info.@"struct".layout != .@"extern") {
-                try writer.print("\ntypedef {f} {s};\n", .{
-                    typeFmt(decl, empty_type_map),
-                    name,
+                try writer.print("\ntypedef {f};\n", .{
+                    typeFmt(decl, empty_type_map, name, arena),
                 });
                 continue;
             }
@@ -138,7 +173,12 @@ pub fn main(init: std.process.Init) !u8 {
                     struct_info.field_names,
                     struct_info.field_types,
                 ) |field_name, field_type| {
-                    try writer.print("    {f} {s};\n", .{ typeFmt(field_type, empty_type_map), field_name });
+                    try writer.print("    {f};\n", .{typeFmt(
+                        field_type,
+                        empty_type_map,
+                        field_name,
+                        arena,
+                    )});
                 }
             }
             try writer.print("}} {s};\n", .{name});
@@ -155,13 +195,13 @@ pub fn main(init: std.process.Init) !u8 {
         if (type_info != .@"fn") continue;
 
         try writer.print("\n{f} {s}(", .{
-            typeFmt(type_info.@"fn".return_type.?, type_map),
+            typeFmt(type_info.@"fn".return_type.?, type_map, "", arena),
             decl_name,
         });
 
         inline for (type_info.@"fn".param_types, 0..) |param_type, i| {
             if (i > 0) try writer.writeAll(", ");
-            try typeFmt(param_type.?, type_map).format(writer);
+            try typeFmt(param_type.?, type_map, "", arena).format(writer);
         }
 
         try writer.writeAll(");\n");

@@ -112,6 +112,20 @@ pub fn main(init: std.process.Init) u8 {
     return 0;
 }
 
+fn builtinPrint(vm: *Vm) callconv(.c) void {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    var buf: [64]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(threaded.io(), &buf);
+    const writer = &stdout.interface;
+    defer writer.flush() catch {};
+
+    const arg0 = vm.getParam(0, 1);
+    const str = vm.readString(arg0);
+
+    writer.writeAll(str) catch {};
+}
+
 fn run(
     arena: std.mem.Allocator,
     gpa: std.mem.Allocator,
@@ -151,6 +165,10 @@ fn run(
 
         if (debug_flags.tokens) try debug.debugTokens(&compile.ast);
         if (debug_flags.ast) try debug.debugAst(&compile.ast);
+
+        if (try compile.getSymbol("print")) |print_func| {
+            try compile.linkFunc(print_func, &builtinPrint, .void, &.{.str});
+        }
 
         const main_func = try compile.expectSymbol("main");
         const start_fn = try compile.expectSymbolFunc(main_func, .void, &.{});
