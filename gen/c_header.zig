@@ -126,7 +126,23 @@ pub fn main(init: std.process.Init) !u8 {
         \\
     );
 
+    var ast = try std.zig.Ast.parse(init.gpa, @embedFile("c_api"), .{});
+    defer ast.deinit(init.gpa);
     const decl_names = @typeInfo(c).@"struct".decl_names;
+
+    var decls_map: std.StringHashMap(std.zig.Ast.Node.Index) = .init(init.gpa);
+    defer decls_map.deinit();
+
+    for (ast.rootDecls()) |node| {
+        switch (ast.nodeTag(node)) {
+            .fn_decl,
+            .global_var_decl,
+            .local_var_decl,
+            .simple_var_decl,
+            => try decls_map.put(ast.tokenSlice(ast.nodeMainToken(node) + 1), node),
+            else => {},
+        }
+    }
 
     const type_map = blk: {
         comptime var entries: []const TypeEntry = &.{};
@@ -138,6 +154,17 @@ pub fn main(init: std.process.Init) !u8 {
 
             const name = "vac_" ++ decl_name;
             entries = entries ++ .{.{ decl, name }};
+
+            const decl_node = decls_map.get(decl_name).?;
+
+            const first_tok = ast.firstToken(decl_node);
+            var doc_start = first_tok;
+
+            while (doc_start > 0 and ast.tokenTag(doc_start - 1) == .doc_comment) doc_start -= 1;
+            for (doc_start..first_tok) |doc_comment| {
+                const doc_str = ast.tokenSlice(@intCast(doc_comment));
+                try writer.print("\n//{s}", .{doc_str["///".len..]});
+            }
 
             if (type_info == .@"enum") {
                 try writer.print("\ntypedef enum {s} : {f}{{\n", .{
@@ -194,14 +221,31 @@ pub fn main(init: std.process.Init) !u8 {
         const type_info = @typeInfo(@TypeOf(decl));
         if (type_info != .@"fn") continue;
 
+        const decl_node = decls_map.get(decl_name).?;
+        std.debug.assert(ast.nodeTag(decl_node) == .fn_decl);
+        const fn_proto_node = ast.nodeData(decl_node).node_and_node.@"0";
+        var buf: [1]std.zig.Ast.Node.Index = undefined;
+        const fn_proto = ast.fullFnProto(&buf, fn_proto_node).?;
+
+        const first_tok = ast.firstToken(decl_node);
+        var doc_start = first_tok;
+
+        while (doc_start > 0 and ast.tokenTag(doc_start - 1) == .doc_comment) doc_start -= 1;
+        for (doc_start..first_tok) |doc_comment| {
+            const doc_str = ast.tokenSlice(@intCast(doc_comment));
+            try writer.print("\n//{s}", .{doc_str["///".len..]});
+        }
+
         try writer.print("\n{f} {s}(", .{
             typeFmt(type_info.@"fn".return_type.?, type_map, "", arena),
             decl_name,
         });
 
+        var it = fn_proto.iterate(&ast);
         inline for (type_info.@"fn".param_types, 0..) |param_type, i| {
+            const param = it.next().?;
             if (i > 0) try writer.writeAll(", ");
-            try typeFmt(param_type.?, type_map, "", arena).format(writer);
+            try typeFmt(param_type.?, type_map, if (param.name_token) |name_token| ast.tokenSlice(name_token) else "", arena).format(writer);
         }
 
         try writer.writeAll(");\n");
