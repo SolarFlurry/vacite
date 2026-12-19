@@ -42,7 +42,10 @@ pub const Value = extern union {
             offset: u32,
             reg_file_size: u32,
         },
-        extern_func: *const fn (*Vm) callconv(.c) void,
+        extern_func: struct {
+            c_func: *const fn (*Vm, *anyopaque) callconv(.c) void,
+            ctx: *anyopaque,
+        },
     };
 };
 
@@ -343,7 +346,7 @@ pub fn run(s: *Vm, start_fn: Value.Func) std.mem.Allocator.Error!void {
                 if (func.* == .extern_func) {
                     s.fp += fp_offset;
                     s.stack.items.len = s.fp;
-                    func.extern_func(s);
+                    func.extern_func.c_func(s, func.extern_func.ctx);
                     s.fp -= fp_offset;
                 } else try s.pushStackFrame(func.*, fp_offset);
             },

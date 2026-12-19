@@ -191,7 +191,8 @@ pub fn expectSymbolFunc(
 pub fn linkFunc(
     c: *Compile,
     symbol: Symbol,
-    linkeeFunc: *const fn (*Vm) callconv(.c) void,
+    linkeeFunc: *const fn (*Vm, *anyopaque) callconv(.c) void,
+    ctx: ?*anyopaque,
     ret_type: Type.Ref,
     param_types: []const Type.Ref,
 ) Error!void {
@@ -205,7 +206,10 @@ pub fn linkFunc(
         return;
     }
 
-    func.extern_func = linkeeFunc;
+    func.extern_func = .{
+        .c_func = linkeeFunc,
+        .ctx = ctx orelse undefined,
+    };
 }
 
 pub fn emitError(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {

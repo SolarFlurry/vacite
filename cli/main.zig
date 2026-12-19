@@ -35,7 +35,7 @@ pub fn main(init: std.process.Init) u8 {
     const arena = init.arena.allocator();
 
     var buffer: [1024]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(init.io, &buffer);
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const writer = &stdout.interface;
     defer writer.flush() catch {};
 
@@ -112,18 +112,12 @@ pub fn main(init: std.process.Init) u8 {
     return 0;
 }
 
-fn builtinPrint(vm: *Vm) callconv(.c) void {
-    var threaded: std.Io.Threaded = .init_single_threaded;
-    defer threaded.deinit();
-    var buf: [64]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(threaded.io(), &buf);
-    const writer = &stdout.interface;
-    defer writer.flush() catch {};
-
+fn builtinPrint(vm: *Vm, writer: *std.Io.Writer) callconv(.c) void {
     const arg0 = vm.getParam(0, 1);
     const str = vm.readString(arg0);
 
     writer.writeAll(str) catch {};
+    writer.flush() catch {};
 }
 
 fn run(
@@ -167,7 +161,7 @@ fn run(
         if (debug_flags.ast) try debug.debugAst(&compile.ast);
 
         if (try compile.getSymbol("print")) |print_func| {
-            try compile.linkFunc(print_func, &builtinPrint, .void, &.{.str});
+            try compile.linkFunc(print_func, @ptrCast(&builtinPrint), writer, .void, &.{.str});
         }
 
         const main_func = try compile.expectSymbol("main");
