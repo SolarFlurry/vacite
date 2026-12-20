@@ -60,7 +60,7 @@ Minimal working example:
 #include <vacite.h>
 #include <stdio.h>
 
-void builtin_print(vac_Vm *vm) {
+void builtin_print(vac_Vm *vm, void*) {
     vac_Value arg0 = vac_vm_get_param(vm, 0, 1);
     vac_String string = vac_vm_read_str(vm, arg0);
     printf("%.*s", (int)string.len, string.ptr);
@@ -82,7 +82,7 @@ int main() {
     // Link builtin functions and bind entry point
     vac_Symbol print_sym;
     if (vac_get_symbol(&c, vac_STR("print"), &print_sym)) {
-        vac_link_func(&c, print_sym, builtin_print, vac_Type_VOID, 1, (vac_Type[]){vac_Type_STR});
+        vac_link_func(&c, print_sym, builtin_print, NULL, vac_Type_VOID, 1, (vac_Type[]){vac_Type_STR});
     }
     vac_Symbol main_sym;
     vac_expect_symbol(&c, vac_STR("main"), &main_sym);

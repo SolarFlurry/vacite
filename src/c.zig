@@ -155,10 +155,14 @@ pub export fn vac_expect_func(
 
 /// Links a function symbol to a C function, emitting an error if it is not a function
 /// like the `vac_expect_func` function.
+///
+/// The `ctx` parameter is a pointer that will be passed to the linked function,
+/// allowing you to pass and modify arbitrary data in the linked function.
 pub export fn vac_link_func(
     c: *Compile,
     symbol: Symbol,
-    func_to_link: *const fn (vm: *Vm) callconv(.c) void,
+    func_to_link: *const fn (*Vm, *anyopaque) callconv(.c) void,
+    ctx: *anyopaque,
     ret_type: Type,
     num_of_params: u32,
     params: [*]const Type,
@@ -166,6 +170,7 @@ pub export fn vac_link_func(
     c.asPtr().linkFunc(
         symbol.to(),
         @ptrCast(func_to_link),
+        ctx,
         @fromBackingInt(ret_type),
         @ptrCast(params[0..num_of_params]),
     ) catch |err| switch (err) {

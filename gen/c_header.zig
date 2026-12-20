@@ -68,6 +68,7 @@ fn TypeFmt(comptime TypeMap: type, comptime T: type) type {
                 isize => try fmt.printAtomicType("ptrdiff_t", writer),
                 c_char => try fmt.printAtomicType("char", writer),
                 c_int => try fmt.printAtomicType("int", writer),
+                anyopaque => try fmt.printAtomicType("void", writer),
                 else => {
                     const type_info = @typeInfo(T);
                     switch (type_info) {

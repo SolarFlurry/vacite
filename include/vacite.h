@@ -20,7 +20,7 @@ typedef struct vac_Diagnostics {
 
 // Stores the data of a declared symbol.
 typedef struct vac_Symbol {
-    alignas(8) uint8_t raw[48];
+    alignas(4) uint8_t raw[24];
 } vac_Symbol;
 
 // The bytecode virtual machine.
@@ -35,7 +35,7 @@ typedef struct vac_Value {
 
 // A function a function contained in `vac_Vm`.
 typedef struct vac_Func {
-    alignas(8) uint8_t raw[16];
+    alignas(8) uint8_t raw[24];
 } vac_Func;
 
 // Represents a reference to a type during compilation.
@@ -101,7 +101,10 @@ vac_Func vac_expect_func(vac_Compile *c, vac_Symbol symbol, uint32_t ret_type, u
 
 // Links a function symbol to a C function, emitting an error if it is not a function
 // like the `vac_expect_func` function.
-void vac_link_func(vac_Compile *c, vac_Symbol symbol, void (*func_to_link)(vac_Vm *), uint32_t ret_type, uint32_t num_of_params, uint32_t const *params);
+//
+// The `ctx` parameter is a pointer that will be passed to the linked function,
+// allowing you to pass and modify arbitrary data in the linked function.
+void vac_link_func(vac_Compile *c, vac_Symbol symbol, void (*func_to_link)(vac_Vm *, void *), void *ctx, uint32_t ret_type, uint32_t num_of_params, uint32_t const *params);
 
 // Gets a symbol, and if it exists, returns `true`, else returns `false`.
 bool vac_get_symbol(vac_Compile *c, vac_String symbol, vac_Symbol *out);
