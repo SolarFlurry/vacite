@@ -14,6 +14,14 @@ pub fn build(b: *std.Build) !void {
         .strip = strip,
     });
 
+    const c_mod = b.addModule("c", .{
+        .root_source_file = b.path("src/c.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+    });
+    _ = c_mod;
+
     const vacite_cli_mod = b.createModule(.{
         .root_source_file = b.path("cli/main.zig"),
         .target = target,
@@ -59,7 +67,7 @@ pub fn build(b: *std.Build) !void {
 }
 
 pub fn genHeader(b: *std.Build) *std.Build.Step.Run {
-    const c_mod = b.addModule("c", .{
+    const c_mod = b.createModule(.{
         .root_source_file = b.path("src/c.zig"),
         .target = b.graph.host,
         .optimize = .debug,
