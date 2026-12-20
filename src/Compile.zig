@@ -2,6 +2,7 @@ const std = @import("std");
 const Arena = std.heap.ArenaAllocator;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+pub const Error = Allocator.Error;
 
 const debug = @import("debug.zig");
 const vacite = @import("root.zig");
@@ -15,8 +16,6 @@ const Diagnostic = Diagnostics.Diagnostic;
 const Span = vacite.Lexer.Span;
 const Token = vacite.Lexer.Token;
 const Opcode = Vm.Opcode;
-
-pub const Error = Allocator.Error;
 
 const Compile = @This();
 
@@ -259,32 +258,9 @@ pub fn funcType(c: *Compile, ret_type: Type.Ref, params_slice: []const Type.Ref)
     } });
 }
 
-pub const SizedInt = union(enum) {
-    i8: i8,
-    i16: i16,
-    i32: i32,
-    i64: i64,
-
-    pub fn fromTok(c: *const Compile, tok_i: TokenIndex) SizedInt {
-        const token_str = c.ast.tokenString(tok_i);
-
-        // if the lexer correctly tokenises, then the string should be a valid integer (unless overflow)
-        const int = std.fmt.parseInt(i64, token_str, 10) catch unreachable;
-        return if (std.math.cast(i8, int)) |i8_val| .{
-            .i8 = i8_val,
-        } else if (std.math.cast(i16, int)) |i16_val| .{
-            .i16 = i16_val,
-        } else if (std.math.cast(i32, int)) |i32_val| .{
-            .i32 = i32_val,
-        } else .{
-            .i64 = int,
-        };
-    }
-};
-
 pub const CompVal = union(enum) {
     type: Type.Ref,
-    int: SizedInt,
+    int: i32,
     bool: bool,
     /// index into constants array, such as a function or string
     constant: u32,
@@ -530,7 +506,7 @@ pub const Scope = struct {
             return symbol;
         }
 
-        while (maybe_scope) |scope| {
+        while (maybe_scope) |scope| : (maybe_scope = scope.parent()) {
             switch (scope.kind) {
                 .root => return null,
                 .local_var => {
@@ -541,8 +517,8 @@ pub const Scope = struct {
                 },
                 .container => {
                     const container = scope.cast(Container);
-                    // constcast as we are returning an immutable value and never mutating it in between
-                    const decl_symbol = c.getNamespace(container.namespace).decls.get(ident) orelse return null;
+
+                    const decl_symbol = c.getNamespace(container.namespace).decls.get(ident) orelse continue;
                     if (decl_symbol == .analysing) {
                         // TODO: make better circular reference error message
                         try c.emitError(.{ .direct_msg = "Circular reference" }, c.ast.nodeSpan(decl_symbol.analysing));
@@ -551,8 +527,6 @@ pub const Scope = struct {
                     return decl_symbol.toSymbol(c, scope);
                 },
             }
-
-            maybe_scope = scope.parent();
         }
 
         return null;
@@ -738,11 +712,14 @@ fn emitVal(c: *Compile, value: anytype) Error!void {
     try c.bytecode.appendSlice(c.gpa, std.mem.asBytes(&value));
 }
 
-fn emitIntInstrFromToken(c: *Compile, instr: Opcode.Instr, tok_i: TokenIndex) Error!void {
+fn intFromToken(c: *Compile, tok_i: TokenIndex) Error!i64 {
     const token_str = c.ast.tokenString(tok_i);
 
     // if the lexer correctly tokenises, then the string should be a valid integer (unless overflow)
-    const int = std.fmt.parseInt(i64, token_str, 10) catch unreachable;
+    return std.fmt.parseInt(i64, token_str, 10) catch unreachable;
+}
+
+fn emitIntInstr(c: *Compile, instr: Opcode.Instr, int: i64) Error!void {
     if (std.math.cast(i8, int)) |i8_val| {
         try c.emitOp(instr);
         try c.emitVal(i8_val);
@@ -755,27 +732,6 @@ fn emitIntInstrFromToken(c: *Compile, instr: Opcode.Instr, tok_i: TokenIndex) Er
     } else {
         try c.emitOpWithWidth(.width64, instr);
         try c.emitVal(int);
-    }
-}
-
-fn emitIntValInstr(c: *Compile, instr: Opcode.Instr, int: SizedInt) Error!void {
-    switch (int) {
-        .i8 => |i8_val| {
-            try c.emitOp(instr);
-            try c.emitVal(i8_val);
-        },
-        .i16 => |i16_val| {
-            try c.emitOpWithWidth(.width16, instr);
-            try c.emitVal(i16_val);
-        },
-        .i32 => |i32_val| {
-            try c.emitOpWithWidth(.width32, instr);
-            try c.emitVal(i32_val);
-        },
-        .i64 => |i64_val| {
-            try c.emitOpWithWidth(.width64, instr);
-            try c.emitVal(i64_val);
-        },
     }
 }
 
@@ -1071,7 +1027,7 @@ fn genLocalVarDecl(c: *Compile, scope: *Scope, decl: Node.Index, return_info: *c
 
     const var_reg = c.allocReg();
 
-    const initial_type = try c.genExpr(scope, node.data.node_and_opt.@"0", return_info);
+    const initial_type = try c.genExpr(scope, return_info, node.data.node_and_opt.@"0");
     var var_type = initial_type;
 
     if (node.data.node_and_opt.@"1".toOptional()) |type_expr| {
@@ -1121,7 +1077,7 @@ fn genBlock(c: *Compile, base: *Scope, block: Node.Index, return_info: *const Re
         switch (stmt_node.kind) {
             .var_decl => scope = try c.genLocalVarDecl(scope, stmt, return_info),
             else => {
-                const expr_type = try c.genExpr(scope, stmt, return_info);
+                const expr_type = try c.genExpr(scope, return_info, stmt);
                 if (c.typesEql(expr_type, .noreturn)) {
                     return .noreturn;
                 }
@@ -1155,82 +1111,93 @@ fn genTypeExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!Type.Ref {
 
 /// Generates a value as a compile time known value and errors if it cannot be
 /// known easily.
-/// This function also applies to types as valuec.
+/// This function also applies to types as values.
 fn genCompExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!struct { Type.Ref, CompVal } {
-    const node = c.ast.getNode(expr);
+    // TODO: don't pass this fabricated return_info and somehow convey that we
+    // are not even expecting a return
+    const expr_type, const maybe_val = try c.genMaybeCompExpr(scope, &.{
+        .return_type = .void,
+        .return_type_node = expr,
+    }, expr);
+    if (maybe_val) |val| {
+        return .{ expr_type, val };
+    }
 
-    switch (node.kind) {
-        .identifier => {
-            const token_name = c.ast.tokenString(node.main_token);
+    try c.emitError(
+        .{ .direct_msg = "compile time expression not implemented" },
+        c.ast.nodeSpan(expr),
+    );
+    return .{ .poison, undefined };
+}
 
-            const symbol = try scope.getSymbol(c, token_name) orelse {
-                try c.emitError(
-                    .{ .direct_msg = "Use of undeclared identifier" },
-                    c.ast.tokenSpan(node.main_token),
-                );
-                return .{ .poison, undefined };
-            };
-
-            if (symbol.value != .comp_value) {}
-
-            return .{ symbol.type, symbol.value.comp_value };
+fn emitCompVal(c: *Compile, val: CompVal, node: Node.Index) Error!void {
+    switch (val) {
+        .constant => |constant| {
+            try c.emitOpWithWidth(.width32, .load_constant);
+            try c.emitVal(constant);
         },
-        .int_literal => return .{
-            .int,
-            .{ .int = .fromTok(c, node.main_token) },
+        .int => try c.emitIntInstr(.load_int_imm, val.int),
+        .bool => if (val.bool) {
+            try c.emitOp(.load_true);
+        } else {
+            try c.emitOp(.load_false);
         },
-        .struct_type => {
-            const namespace = try c.genContainerDecls(scope, node.data.extra_range);
-
-            return .{
-                .type,
-                .typeVal(try c.addType(.{ .@"struct" = .{
-                    .namespace = namespace,
-                } })),
-            };
-        },
-        else => {
-            try c.emitError(
-                .{ .direct_msg = "compile time expression not implemented" },
-                c.ast.nodeSpan(expr),
-            );
-            return .{ .poison, undefined };
+        .type => {
+            try c.emitError(.{
+                .direct_msg = "Usage of type as runtime value",
+            }, c.ast.nodeSpan(node));
         },
     }
 }
 
-/// returns the type of the expression
-fn genExpr(c: *Compile, scope: *Scope, expr: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
+fn genExpr(
+    c: *Compile,
+    scope: *Scope,
+    return_info: *const ReturnInfo,
+    expr: Node.Index,
+) Error!Type.Ref {
+    const type_ref, const maybe_val = try c.genMaybeCompExpr(scope, return_info, expr);
+    if (maybe_val) |val| try c.emitCompVal(val, expr);
+    return type_ref;
+}
+
+/// Returns the type of the expression and a CompVal value if possible.
+/// If it does not return a CompVal, it will put the result into the `acc` register.
+fn genMaybeCompExpr(
+    c: *Compile,
+    scope: *Scope,
+    return_info: *const ReturnInfo,
+    expr: Node.Index,
+) Error!struct { Type.Ref, ?CompVal } {
     const node = c.ast.getNode(expr);
     return switch (node.kind) {
         .assign_op => {
             try c.genAssignment(scope, return_info, expr);
-            return .void;
+            return .{ .void, null };
         },
         .infix_op => try c.genBinOp(scope, node, return_info),
         .prefix_op => try c.genUnOp(scope, return_info, expr),
-        .forever => try c.genFor(scope, return_info, .none, node.data.node, .none),
-        .for_cond => try c.genFor(
+        .forever => .{ try c.genFor(scope, return_info, .none, node.data.node, .none), null },
+        .for_cond => .{ try c.genFor(
             scope,
             return_info,
             node.data.node_and_node.@"0".toOptional(),
             node.data.node_and_node.@"1",
             .none,
-        ),
-        .@"for" => blk: {
+        ), null },
+        .@"for" => {
             const for_data = c.ast.extraData(node.data.node_and_extra.extra, Node.For);
-            break :blk try c.genFor(
+            return .{ try c.genFor(
                 scope,
                 return_info,
                 node.data.node_and_extra.node.toOptional(),
                 for_data.body,
                 for_data.@"else",
-            );
+            ), null };
         },
         .for_cond_else,
         => @panic("For with else not implemented yet"),
-        .struct_type => return .type,
-        .int_literal => try c.genInt(node),
+        .int_literal => .{ .int, .{ .int = @intCast(try c.intFromToken(node.main_token)) } },
         .identifier => {
             const token = c.ast.tokens.get(node.main_token);
             const name = c.ast.source[token.loc.start..token.loc.end];
@@ -1240,7 +1207,7 @@ fn genExpr(c: *Compile, scope: *Scope, expr: Node.Index, return_info: *const Ret
                     .{ .direct_msg = "Use of undeclared identifier" },
                     c.ast.tokenSpan(node.main_token),
                 );
-                return .poison;
+                return .{ .poison, null };
             };
 
             switch (symbol.value) {
@@ -1251,28 +1218,11 @@ fn genExpr(c: *Compile, scope: *Scope, expr: Node.Index, return_info: *const Ret
                 .instr => |instr| {
                     try c.emitOp(instr);
                 },
-                .comp_value => |val| switch (val) {
-                    .constant => |constant| {
-                        try c.emitOpWithWidth(.width32, .load_constant);
-                        try c.emitVal(constant);
-                    },
-                    .int => try c.emitIntValInstr(.load_int_imm, val.int),
-                    .bool => if (val.bool) {
-                        try c.emitOp(.load_true);
-                    } else {
-                        try c.emitOp(.load_false);
-                    },
-                    .type => {
-                        try c.emitError(.{
-                            .direct_msg = "Usage of type as runtime value",
-                        }, c.ast.tokenSpan(node.main_token));
-                        return .poison;
-                    },
-                },
+                .comp_value => |val| return .{ symbol.type, val },
             }
-            return symbol.type;
+            return .{ symbol.type, null };
         },
-        .block => try c.genBlock(scope, expr, return_info),
+        .block => .{ try c.genBlock(scope, expr, return_info), null },
         .string_literal => {
             const token_string = c.ast.tokenString(node.main_token);
             assert(token_string.len >= 2);
@@ -1294,15 +1244,12 @@ fn genExpr(c: *Compile, scope: *Scope, expr: Node.Index, return_info: *const Ret
             const string_constant: u32 = @intCast(c.constants.items.len);
             try c.constants.append(c.gpa, string_ptr.ptr);
 
-            try c.emitOpWithWidth(.width32, .load_constant);
-            try c.emitVal(string_constant);
-
-            return .str;
+            return .{ .str, .{ .constant = string_constant } };
         },
-        .func_call => return c.genFuncCall(scope, return_info, expr),
-        .@"return" => try c.genReturn(scope, expr, return_info),
-        .@"if" => return c.genIfSimple(scope, return_info, expr),
-        .if_else => return c.genIfElse(scope, return_info, expr),
+        .func_call => .{ try c.genFuncCall(scope, return_info, expr), null },
+        .@"return" => .{ try c.genReturn(scope, expr, return_info), null },
+        .@"if" => try c.genIfSimple(scope, return_info, expr),
+        .if_else => .{ try c.genIfElse(scope, return_info, expr), null },
         .var_decl,
         .func_decl,
         .extern_func_decl,
@@ -1336,39 +1283,33 @@ const op_kind_map = std.enums.directEnumArrayDefault(
     },
 );
 
-fn genBinOp(c: *Compile, scope: *Scope, node: Node, return_info: *const ReturnInfo) Error!Type.Ref {
+fn genBinOp(
+    c: *Compile,
+    scope: *Scope,
+    node: Node,
+    return_info: *const ReturnInfo,
+) Error!struct { Type.Ref, ?CompVal } {
     const start_regs = c.allocated_regs;
+    defer c.allocated_regs = start_regs;
     const token = c.ast.tokenTag(node.main_token);
 
     const op_kind, const op = op_kind_map[@backingInt(token)];
     assert(op_kind != .unknown);
 
-    var lhs_type: Type.Ref = undefined;
-    var rhs_type: Type.Ref = undefined;
+    const lhs_node, const rhs_node = node.data.node_and_node;
 
-    const rhs = c.ast.getNode(node.data.node_and_node.@"1");
-    if (rhs.kind == .int_literal and op_kind == .arithmetic) {
-        // if rhs is literal we can use the imm version instead
-        // subtracting 4 to non-imm int op results in imm [`@import("Vm.zig").Opcode`]
-        const imm_op: Opcode.Instr = @fromBackingInt(@backingInt(op) - 4);
+    const rhs_type, const maybe_rhs_val = try c.genMaybeCompExpr(scope, return_info, rhs_node);
+    const can_use_imm_op = maybe_rhs_val != null and op_kind == .arithmetic;
 
-        lhs_type = try c.genExpr(scope, node.data.node_and_node.@"0", return_info);
-        rhs_type = .int;
-
-        try c.emitIntInstrFromToken(imm_op, rhs.main_token);
-    } else {
-        rhs_type = try c.genExpr(scope, node.data.node_and_node.@"1", return_info);
+    const rhs_reg = if (!can_use_imm_op) blk: {
+        if (maybe_rhs_val) |rhs_val| try c.emitCompVal(rhs_val, rhs_node);
         try c.emitOp(.store_to_reg);
         const rhs_reg = c.allocReg();
         try c.emitVal(rhs_reg);
+        break :blk rhs_reg;
+    } else undefined;
 
-        lhs_type = try c.genExpr(scope, node.data.node_and_node.@"0", return_info);
-
-        try c.emitOp(op);
-        try c.emitVal(rhs_reg);
-    }
-
-    c.allocated_regs = start_regs;
+    const lhs_type, const maybe_lhs_val = try c.genMaybeCompExpr(scope, return_info, lhs_node);
 
     if (!c.typesCompat(lhs_type, .int) or !c.typesCompat(rhs_type, .int)) {
         try c.emitError(
@@ -1381,20 +1322,67 @@ fn genBinOp(c: *Compile, scope: *Scope, node: Node, return_info: *const ReturnIn
             c.ast.tokenSpan(node.main_token),
         );
 
-        return .poison;
+        return .{ .poison, null };
     }
 
-    return switch (op_kind) {
+    const result_type = switch (op_kind) {
         .arithmetic => c.commonType(lhs_type, rhs_type),
         .comparison => .bool,
         .unknown => unreachable,
     };
+
+    if (maybe_rhs_val != null and maybe_lhs_val != null) {
+        const rhs_val = maybe_rhs_val.?;
+        const lhs_val = maybe_lhs_val.?;
+        return .{
+            result_type,
+            switch (token) {
+                // zig fmt: off
+                .plus     => .{ .int = lhs_val.int + rhs_val.int },
+                .minus    => .{ .int = lhs_val.int - rhs_val.int },
+                .asterisk => .{ .int = lhs_val.int * rhs_val.int },
+                .slash    => .{ .int = @divTrunc(lhs_val.int, rhs_val.int) } ,
+
+                .l_arrow  => .{ .bool = lhs_val.int < rhs_val.int },
+                .r_arrow  => .{ .bool = lhs_val.int > rhs_val.int },
+                .l_arrow_equal => .{ .bool = lhs_val.int <= rhs_val.int },
+                .r_arrow_equal => .{ .bool = lhs_val.int >= rhs_val.int },
+                // zig fmt: on
+                else => std.debug.panic("Operation {s} not implemented yet", .{c.ast.tokenString(node.main_token)}),
+            },
+        };
+    }
+
+    if (can_use_imm_op) {
+        // if the rhs is 0 and the operator is plus or minus, we can just return the lhs
+        const is_idempotent = maybe_rhs_val.?.int == 0 and (op == .int_add or op == .int_sub);
+        if (is_idempotent) {
+            return .{ result_type, null };
+        }
+
+        // if rhs is comptime-known we can use the imm version instead
+        // subtracting 4 to non-imm int op results in imm [`@import("Vm.zig").Opcode`]
+        const imm_op: Opcode.Instr = @fromBackingInt(@backingInt(op) - 4);
+        try c.emitIntInstr(imm_op, maybe_rhs_val.?.int);
+        return .{ result_type, null };
+    }
+
+    if (maybe_lhs_val) |lhs_val| try c.emitCompVal(lhs_val, lhs_node);
+    try c.emitOp(op);
+    try c.emitVal(rhs_reg);
+
+    return .{ result_type, null };
 }
 
-fn genUnOp(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
+fn genUnOp(
+    c: *Compile,
+    scope: *Scope,
+    return_info: *const ReturnInfo,
+    node: Node.Index,
+) Error!struct { Type.Ref, ?CompVal } {
     const un_op = c.ast.getNode(node);
 
-    const operand_type = try c.genExpr(scope, un_op.data.node, return_info);
+    const operand_type = try c.genExpr(scope, return_info, un_op.data.node);
 
     switch (c.ast.tokenTag(un_op.main_token)) {
         .minus => {
@@ -1405,7 +1393,7 @@ fn genUnOp(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Nod
                 );
             }
             try c.emitOp(.int_negate);
-            return .int;
+            return .{ .int, null };
         },
         .bang => {
             if (!c.typesEql(operand_type, .bool)) {
@@ -1415,16 +1403,10 @@ fn genUnOp(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Nod
                 );
             }
             try c.emitOp(.bool_not);
-            return .bool;
+            return .{ .bool, null };
         },
         else => unreachable,
     }
-}
-
-fn genInt(c: *Compile, node: Node) Error!Type.Ref {
-    try c.emitIntInstrFromToken(.load_int_imm, node.main_token);
-
-    return .int;
 }
 
 /// returns:
@@ -1500,7 +1482,8 @@ fn genFuncCall(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node:
 
     const func_call = c.ast.getNode(node);
 
-    const func_type = try c.genExpr(scope, func_call.data.node_and_extra.node, return_info);
+    const func_type = try c.genExpr(scope, return_info, func_call.data.node_and_extra.node);
+
     if (func_type == .poison) return .poison;
 
     if (!func_type.isIdx() or c.types.get(func_type.toIdx()) != .func) {
@@ -1537,7 +1520,7 @@ fn genFuncCall(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node:
         c.ast.extraDataSlice(args, Node.Index),
         c.extraDataSlice(params, Type.Ref),
     ) |arg, param_type| {
-        const arg_type = try c.genExpr(scope, arg, return_info);
+        const arg_type = try c.genExpr(scope, return_info, arg);
 
         if (!c.typesEql(arg_type, param_type)) {
             try c.emitError(
@@ -1565,7 +1548,7 @@ fn genAssignment(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, nod
     const assignment = c.ast.getNode(node);
     const lvalue, const rvalue = assignment.data.node_and_node;
 
-    const rvalue_type = try c.genExpr(scope, rvalue, return_info);
+    const rvalue_type = try c.genExpr(scope, return_info, rvalue);
     const lvalue_type, const lvalue_reg = try c.genLvalExpr(scope, lvalue);
 
     if (!c.typesEql(lvalue_type, rvalue_type)) {
@@ -1594,7 +1577,7 @@ fn genAssignment(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, nod
 fn genReturn(c: *Compile, scope: *Scope, node: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
     const node_data = c.ast.getNode(node);
     if (node_data.data.opt.toOptional()) |expr| {
-        const return_type = try c.genExpr(scope, expr, return_info);
+        const return_type = try c.genExpr(scope, return_info, expr);
 
         if (!c.typesCompat(return_type, return_info.return_type)) {
             try c.emitError(
@@ -1624,9 +1607,14 @@ fn genReturn(c: *Compile, scope: *Scope, node: Node.Index, return_info: *const R
     return .noreturn;
 }
 
-fn genIfSimple(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
+fn genIfSimple(
+    c: *Compile,
+    scope: *Scope,
+    return_info: *const ReturnInfo,
+    node: Node.Index,
+) Error!struct { Type.Ref, ?CompVal } {
     const if_expr = c.ast.getNode(node);
-    const cond_type = try c.genExpr(scope, if_expr.data.node_and_node.@"0", return_info);
+    const cond_type, const maybe_cond_val = try c.genMaybeCompExpr(scope, return_info, if_expr.data.node_and_node.@"0");
 
     if (!c.typesEql(cond_type, .bool)) {
         try c.emitError(
@@ -1636,20 +1624,26 @@ fn genIfSimple(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node:
             } },
             c.ast.nodeSpan(if_expr.data.node_and_node.@"0"),
         );
-        return .poison;
+        return .{ .poison, null };
+    }
+
+    if (maybe_cond_val) |cond_val| {
+        if (!cond_val.bool) return .{ .void, null };
+        _, const val = try c.genMaybeCompExpr(scope, return_info, if_expr.data.node_and_node.@"1");
+        return .{ .void, val };
     }
 
     const jump = try c.emitPatchedJump(.jump_if_false);
 
-    _ = try c.genExpr(scope, if_expr.data.node_and_node.@"1", return_info);
+    _ = try c.genExpr(scope, return_info, if_expr.data.node_and_node.@"1");
     c.patchJump(jump);
 
-    return .void;
+    return .{ .void, null };
 }
 
 fn genIfElse(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: Node.Index) Error!Type.Ref {
     const if_expr = c.ast.getNode(node);
-    const cond_type = try c.genExpr(scope, if_expr.data.node_and_extra.node, return_info);
+    const cond_type = try c.genExpr(scope, return_info, if_expr.data.node_and_extra.node);
 
     if (!c.typesEql(cond_type, .bool)) {
         try c.emitError(
@@ -1666,11 +1660,11 @@ fn genIfElse(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, node: N
 
     const then_else: Node.IfElse = c.ast.extraData(if_expr.data.node_and_extra.extra, Node.IfElse);
 
-    const then_type = try c.genExpr(scope, then_else.then_expr, return_info);
+    const then_type = try c.genExpr(scope, return_info, then_else.then_expr);
     const out_jump = try c.emitPatchedJump(.jump);
 
     c.patchJump(else_jump);
-    const else_type = try c.genExpr(scope, then_else.else_expr, return_info);
+    const else_type = try c.genExpr(scope, return_info, then_else.else_expr);
 
     c.patchJump(out_jump);
 
@@ -1702,7 +1696,7 @@ fn genFor(
     var out_jump: ?Jump = null;
 
     if (maybe_cond.toOptional()) |cond| {
-        const cond_type = try c.genExpr(scope, cond, return_info);
+        const cond_type = try c.genExpr(scope, return_info, cond);
         if (!c.typesEql(cond_type, .bool)) try c.emitError(
             .{ .expected_type = .{
                 .expected = .bool,
@@ -1714,7 +1708,7 @@ fn genFor(
 
     out_jump = try c.emitPatchedJump(.jump_if_false);
 
-    _ = try c.genExpr(scope, body, return_info);
+    _ = try c.genExpr(scope, return_info, body);
 
     if (maybe_post.toOptional()) |post| _ = try c.genAssignment(scope, return_info, post);
 
