@@ -322,8 +322,6 @@ pub const Symbol = struct {
     pub const Value = union(enum) {
         /// allocated register
         reg: i8,
-        /// the variable compiles to a single instruction
-        instr: Vm.Opcode.Instr,
         /// holds a compile time known value
         comp_value: CompVal,
 
@@ -455,8 +453,8 @@ pub const Scope = struct {
         .{ "str", Symbol.atomicType(.str) },
         .{ "type", Symbol.atomicType(.type) },
         .{ "void", Symbol.atomicType(.void) },
-        .{ "true", Symbol.init(.bool, .{ .instr = .load_true }, .none) },
-        .{ "false", Symbol.init(.bool, .{ .instr = .load_false }, .none) },
+        .{ "true", Symbol.init(.bool, .{ .comp_value = .{ .bool = true } }, .none) },
+        .{ "false", Symbol.init(.bool, .{ .comp_value = .{ .bool = false } }, .none) },
     });
 
     /// used for local var declarations as well as
@@ -1214,9 +1212,6 @@ fn genMaybeCompExpr(
                 .reg => |reg| {
                     try c.emitOp(.load_from_reg);
                     try c.emitVal(reg);
-                },
-                .instr => |instr| {
-                    try c.emitOp(instr);
                 },
                 .comp_value => |val| return .{ symbol.type, val },
             }
