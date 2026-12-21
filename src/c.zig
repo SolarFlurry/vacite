@@ -25,8 +25,6 @@ fn ToCType(comptime T: type) type {
 
 /// Used for the compilation pipeline of a Vacite program.
 pub const Compile = ToCType(vacite.Compile);
-/// Used for reporting diagnostics during Vacite compilation.
-pub const Diagnostics = ToCType(vacite.Diagnostics);
 /// Stores the data of a declared symbol.
 pub const Symbol = ToCType(vacite.Compile.Symbol);
 /// The bytecode virtual machine.
@@ -84,18 +82,8 @@ pub const Error = enum(u8) {
     SEMA_ERROR,
 };
 
-/// Initialises an instance of a `vac_Diagnostics`.
-pub export fn vac_diags_init(out: *Diagnostics) void {
-    out.asPtr().* = .init(std.heap.c_allocator);
-}
-
-/// Deinitialises `vac_Diagnostics`
-pub export fn vac_diags_deinit(diags: *Diagnostics) void {
-    diags.asPtr().deinit();
-}
-
-/// Prints the diagnostics in `diags`
-pub export fn vac_diags_print(diags: *Diagnostics, c: *Compile) void {
+/// Prints the diagnostics such as errors or warnings that occured during compilation
+pub export fn vac_print_diags(c: *Compile) void {
     var threaded: std.Io.Threaded = .init_single_threaded;
     defer threaded.deinit();
 
@@ -104,12 +92,15 @@ pub export fn vac_diags_print(diags: *Diagnostics, c: *Compile) void {
     defer stdout_writer.flush() catch {};
     const writer = &stdout_writer.interface;
 
-    diags.asPtr().reportAll(c.asPtr(), writer) catch {};
+    c.asPtr().reportDiags(writer) catch |err| switch (err) {
+        error.WriteFailed => {},
+        error.OutOfMemory => std.process.exit(1),
+    };
 }
 
-/// Initialises the `out` `vac_Compile` parameter, with the `diags` diagnostics.
-pub export fn vac_init(diags: *Diagnostics, out: *Compile) void {
-    vacite.Compile.initInPlace(std.heap.c_allocator, diags.asPtr(), false, out.asPtr());
+/// Initialises an instance of `vac_Compile`
+pub export fn vac_init(out: *Compile) void {
+    vacite.Compile.initInPlace(std.heap.c_allocator, false, out.asPtr());
 }
 
 /// Deinitialises and frees memory of a `vac_Compile`.
@@ -164,7 +155,7 @@ pub export fn vac_link_func(
     func_to_link: *const fn (*Vm, *anyopaque) callconv(.c) void,
     ctx: *anyopaque,
     ret_type: Type,
-    num_of_params: u32,
+    params_len: u32,
     params: [*]const Type,
 ) void {
     c.asPtr().linkFunc(
@@ -172,7 +163,7 @@ pub export fn vac_link_func(
         @ptrCast(func_to_link),
         ctx,
         @fromBackingInt(ret_type),
-        @ptrCast(params[0..num_of_params]),
+        @ptrCast(params[0..params_len]),
     ) catch |err| switch (err) {
         error.OutOfMemory => std.process.exit(1),
     };

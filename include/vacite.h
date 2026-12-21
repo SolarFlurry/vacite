@@ -10,13 +10,8 @@
 
 // Used for the compilation pipeline of a Vacite program.
 typedef struct vac_Compile {
-    alignas(8) uint8_t raw[360];
+    alignas(8) uint8_t raw[424];
 } vac_Compile;
-
-// Used for reporting diagnostics during Vacite compilation.
-typedef struct vac_Diagnostics {
-    alignas(8) uint8_t raw[72];
-} vac_Diagnostics;
 
 // Stores the data of a declared symbol.
 typedef struct vac_Symbol {
@@ -70,17 +65,11 @@ typedef enum vac_Error : uint8_t {
     vac_SEMA_ERROR = 2
 } vac_Error;
 
-// Initialises an instance of a `vac_Diagnostics`.
-void vac_diags_init(vac_Diagnostics *out);
+// Prints the diagnostics such as errors or warnings that occured during compilation
+void vac_print_diags(vac_Compile *c);
 
-// Deinitialises `vac_Diagnostics`
-void vac_diags_deinit(vac_Diagnostics *diags);
-
-// Prints the diagnostics in `diags`
-void vac_diags_print(vac_Diagnostics *diags, vac_Compile *c);
-
-// Initialises the `out` `vac_Compile` parameter, with the `diags` diagnostics.
-void vac_init(vac_Diagnostics *diags, vac_Compile *out);
+// Initialises an instance of `vac_Compile`
+void vac_init(vac_Compile *out);
 
 // Deinitialises and frees memory of a `vac_Compile`.
 void vac_deinit(vac_Compile *c);
@@ -104,7 +93,7 @@ vac_Func vac_expect_func(vac_Compile *c, vac_Symbol symbol, uint32_t ret_type, u
 //
 // The `ctx` parameter is a pointer that will be passed to the linked function,
 // allowing you to pass and modify arbitrary data in the linked function.
-void vac_link_func(vac_Compile *c, vac_Symbol symbol, void (*func_to_link)(vac_Vm *, void *), void *ctx, uint32_t ret_type, uint32_t num_of_params, uint32_t const *params);
+void vac_link_func(vac_Compile *c, vac_Symbol symbol, void (*func_to_link)(vac_Vm *, void *), void *ctx, uint32_t ret_type, uint32_t params_len, uint32_t const *params);
 
 // Gets a symbol, and if it exists, returns `true`, else returns `false`.
 bool vac_get_symbol(vac_Compile *c, vac_String symbol, vac_Symbol *out);

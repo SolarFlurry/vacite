@@ -144,13 +144,9 @@ fn run(
     _ = try file.readPositionalAll(io, file_contents, 0);
 
     var vm, const start_fn = blk: {
-        var diags: Diagnostics = .init(gpa);
-        defer diags.deinit();
-
-        var compile: Compile = .init(gpa, &diags, debug_flags.bytecode);
+        var compile: Compile = .init(gpa, debug_flags.bytecode);
         defer compile.deinit();
-
-        defer diags.reportAll(&compile, writer) catch {};
+        defer compile.reportDiags(writer) catch {};
 
         compile.parse(file_contents) catch |err| {
             if (err != error.ParseError) return err;

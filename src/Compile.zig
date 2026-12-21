@@ -5,21 +5,21 @@ const assert = std.debug.assert;
 pub const Error = Allocator.Error;
 
 const debug = @import("debug.zig");
+const Diagnostics = @import("Diagnostics.zig");
+const Diagnostic = Diagnostics.Diagnostic;
 const vacite = @import("root.zig");
 const Ast = vacite.Ast;
 const Vm = vacite.Vm;
-const Diagnostics = vacite.Diagnostics;
 const Parser = vacite.Parser;
 const Node = Ast.Node;
 const TokenIndex = Ast.TokenIndex;
-const Diagnostic = Diagnostics.Diagnostic;
 const Span = vacite.Lexer.Span;
 const Token = vacite.Lexer.Token;
 const Opcode = Vm.Opcode;
 
 const Compile = @This();
 
-diags: *Diagnostics,
+diags: Diagnostics,
 ast: Ast,
 gpa: Allocator,
 /// The allocator used to store the scopes
@@ -49,18 +49,16 @@ last_emitted: struct {
 
 pub fn init(
     gpa: Allocator,
-    diags: *Diagnostics,
     should_print_bytecode: bool,
 ) Compile {
     var result: Compile = undefined;
-    initInPlace(gpa, diags, should_print_bytecode, &result);
+    initInPlace(gpa, should_print_bytecode, &result);
 
     return result;
 }
 
 pub fn initInPlace(
     gpa: Allocator,
-    diags: *Diagnostics,
     should_print_bytecode: bool,
     out: *Compile,
 ) void {
@@ -70,7 +68,7 @@ pub fn initInPlace(
     out.* = .{
         .ast = .init,
         .gpa = gpa,
-        .diags = diags,
+        .diags = .init(gpa),
         .scope_arena = scope_arena,
         .constants_arena = constants_arena,
         .stack_size = 0,
@@ -89,6 +87,7 @@ pub fn deinit(c: *Compile) void {
     c.bytecode.deinit(c.gpa);
     c.constants.deinit(c.gpa);
     c.types_extra.deinit(c.gpa);
+    c.diags.deinit();
 
     c.ast.deinit(c.gpa);
 
@@ -100,7 +99,7 @@ pub fn deinit(c: *Compile) void {
 
 pub fn parse(compile: *Compile, source: [:0]const u8) (Parser.Error || Error)!void {
     compile.ast.source = source;
-    compile.ast = try .parse(compile.gpa, source, compile.diags);
+    compile.ast = try .parse(compile.gpa, source, &compile.diags);
     try compile.genBytecode();
 }
 
@@ -127,6 +126,10 @@ pub fn toBytecode(c: *Compile) error{ SemaError, OutOfMemory }!Vm {
     }
 
     return vm;
+}
+
+pub fn reportDiags(c: *Compile, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!void {
+    try c.diags.reportAll(c, writer);
 }
 
 pub fn expectSymbol(c: *Compile, ident: []const u8) Error!Symbol {

@@ -68,10 +68,8 @@ void builtin_print(vac_Vm *vm, void*) {
 
 int main() {
     // Initialise compiler and diagnostics
-    vac_Diagnostics diags;
     vac_Compile c;
-    vac_diags_init(&diags);
-    vac_init(&diags, &c);
+    vac_init(&c);
 
     // Parse source code
     if (vac_parse(&c, vac_ZSTR(
@@ -92,7 +90,6 @@ int main() {
     vac_Vm vm;
     if (vac_to_bytecode(&c, &vm) != vac_OK) goto fail;
     vac_deinit(&c);
-    vac_diags_deinit(&diags);
 
     // Execute the bytecode
     vac_vm_run(&vm, main_func);
@@ -100,9 +97,8 @@ int main() {
     return 0;
 
 fail:
-    vac_diags_print(&diags, &c);
+    vac_print_diags(&diags, &c);
     vac_deinit(&c);
-    vac_diags_deinit(&diags);
     return 1;
 }
 ```
