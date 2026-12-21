@@ -584,14 +584,12 @@ fn getNamespace(c: *Compile, idx: Namespace.Index) *Namespace {
     return &c.namespaces.items[@backingInt(idx)];
 }
 
-const ReturnInfo = struct {
-    return_type: Type.Ref,
-    return_type_node: Node.Index,
-
-    pub const dummy: ReturnInfo = .{
-        .return_type = .poison,
-        .return_type_node = undefined,
-    };
+const ReturnInfo = union(enum) {
+    return_not_expected: void,
+    info: struct {
+        return_type: Type.Ref,
+        return_type_node: Node.Index,
+    },
 };
 
 fn getType(c: *const Compile, t: Type.Ref) Type {
@@ -933,10 +931,10 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     const constant = slot.value_ptr.analysed.value.comp_value.constant;
     const bytecode_offset: u32 = @intCast(c.bytecode.items.len);
 
-    const return_info: ReturnInfo = .{
+    const return_info: ReturnInfo = .{ .info = .{
         .return_type = func_type.func.return_type,
         .return_type_node = func_proto.data.node_and_extra.node,
-    };
+    } };
 
     const body_type = try c.genBlock(new_scope, decl.data.node_and_node.@"1", &return_info);
     if (!c.typesEql(body_type, .noreturn)) {
@@ -1111,18 +1109,15 @@ fn genTypeExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!Type.Ref {
 /// known easily.
 /// This function also applies to types as values.
 fn genCompExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!struct { Type.Ref, CompVal } {
-    // TODO: don't pass this fabricated return_info and somehow convey that we
-    // are not even expecting a return
-    const expr_type, const maybe_val = try c.genMaybeCompExpr(scope, &.{
-        .return_type = .void,
-        .return_type_node = expr,
-    }, expr);
+    const expr_type, const maybe_val = try c.genMaybeCompExpr(scope, &.return_not_expected, expr);
     if (maybe_val) |val| {
         return .{ expr_type, val };
     }
 
+    if (expr_type == .poison) return .{ .poison, undefined };
+
     try c.emitError(
-        .{ .direct_msg = "compile time expression not implemented" },
+        .{ .direct_msg = "Expression cannot be evaluated at compile time" },
         c.ast.nodeSpan(expr),
     );
     return .{ .poison, undefined };
@@ -1571,25 +1566,34 @@ fn genAssignment(c: *Compile, scope: *Scope, return_info: *const ReturnInfo, nod
 
 fn genReturn(c: *Compile, scope: *Scope, node: Node.Index, return_info: *const ReturnInfo) Error!Type.Ref {
     const node_data = c.ast.getNode(node);
+
+    if (return_info.* == .return_not_expected) {
+        try c.emitError(
+            .{ .direct_msg = "Return expression not within a function" },
+            c.ast.nodeSpan(node),
+        );
+        return .poison;
+    }
+
     if (node_data.data.opt.toOptional()) |expr| {
         const return_type = try c.genExpr(scope, return_info, expr);
 
-        if (!c.typesCompat(return_type, return_info.return_type)) {
+        if (!c.typesCompat(return_type, return_info.info.return_type)) {
             try c.emitError(
                 .{ .incompatible_return_types = .{
-                    .expected = return_info.return_type,
-                    .return_type_node = return_info.return_type_node,
+                    .expected = return_info.info.return_type,
+                    .return_type_node = return_info.info.return_type_node,
                     .found = return_type,
                 } },
                 c.ast.nodeSpan(expr),
             );
         }
     } else {
-        if (!c.typesEql(return_info.return_type, .void)) {
+        if (!c.typesEql(return_info.info.return_type, .void)) {
             try c.emitError(
                 .{ .incompatible_return_types = .{
-                    .expected = return_info.return_type,
-                    .return_type_node = return_info.return_type_node,
+                    .expected = return_info.info.return_type,
+                    .return_type_node = return_info.info.return_type_node,
                     .found = .void,
                 } },
                 c.ast.nodeSpan(node),
