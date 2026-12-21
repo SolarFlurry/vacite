@@ -954,6 +954,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     if (c.last_emitted.instr != .func_return) try c.emitOp(.func_return);
 
     if (c.should_print_bytecode) {
+        std.debug.print("func \"{s}\":\n", .{ident});
         debug.debugBytecode(
             c.bytecode.items,
             bytecode_offset,
