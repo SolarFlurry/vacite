@@ -167,9 +167,9 @@ fn expectSymbolFuncPtr(
     symbol: Symbol,
     ret_type: Type.Ref,
     param_types: []const Type.Ref,
-) Error!*Vm.Value.Func {
-    if (symbol.type == .poison) return undefined;
-    if (!try c.expectSymbolType(symbol, try c.funcType(ret_type, param_types))) return undefined;
+) Error!?*Vm.Value.Func {
+    if (symbol.type == .poison) return null;
+    if (!try c.expectSymbolType(symbol, try c.funcType(ret_type, param_types))) return null;
 
     // We constcast here because we need to return a mutable pointer, and we know
     // that this is safe because this function is private and will only be used
@@ -184,7 +184,8 @@ pub fn expectSymbolFunc(
     ret_type: Type.Ref,
     param_types: []const Type.Ref,
 ) Error!Vm.Value.Func {
-    return (try c.expectSymbolFuncPtr(symbol, ret_type, param_types)).*;
+    const func_ptr = try c.expectSymbolFuncPtr(symbol, ret_type, param_types) orelse return undefined;
+    return func_ptr.*;
 }
 
 pub fn linkFunc(
@@ -196,8 +197,8 @@ pub fn linkFunc(
     param_types: []const Type.Ref,
 ) Error!void {
     const func = try c.expectSymbolFuncPtr(symbol, ret_type, param_types);
-    if (c.diags.diagnostics.len > 0) return;
-    if (func.* != .extern_func) {
+    if (c.diags.diagnostics.len > 0 or func == null) return;
+    if (func.?.* != .extern_func) {
         try c.emitError(
             .{ .direct_msg = "Function was expected to be extern" },
             c.ast.nodeSpan(symbol.declNode()),
@@ -205,7 +206,7 @@ pub fn linkFunc(
         return;
     }
 
-    func.extern_func = .{
+    func.?.extern_func = .{
         .c_func = linkeeFunc,
         .ctx = ctx orelse undefined,
     };
@@ -832,8 +833,8 @@ fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbol {
     const return_type = try c.genTypeExpr(scope, proto.data.node_and_extra.node);
 
     const params_range = c.ast.extraData(proto.data.node_and_extra.extra, Ast.ExtraRange);
-    const num_of_params = params_range.len();
-    const params_start, const params = try c.reserveExtra(num_of_params);
+    const params_num = params_range.len();
+    const params_start, const params = try c.reserveExtra(params_num);
 
     for (c.ast.extraDataSlice(params_range, Node.Index), 0..) |param_type_node, i| {
         const param_type = try c.genTypeExpr(scope, param_type_node);
@@ -860,8 +861,8 @@ fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbol {
 fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     assert(scope.kind == .container);
 
-    const before_stack_size = c.stack_size;
-    defer c.stack_size = before_stack_size;
+    const stack_size_before = c.stack_size;
+    defer c.stack_size = stack_size_before;
 
     const decl = c.ast.getNode(node);
     const container = scope.cast(Scope.Container);
@@ -882,9 +883,10 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
         return;
     }
 
+    const ident = c.ast.tokenString(decl.main_token + 1);
     const slot = c.getNamespace(container.namespace)
         .decls
-        .getOrPutAssumeCapacity(c.ast.tokenString(decl.main_token + 1));
+        .getOrPutAssumeCapacity(ident);
 
     assert(decl.kind == .func_decl);
 
@@ -896,12 +898,12 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     const func_type = c.getType(slot.value_ptr.analysed.type);
     assert(func_type == .func);
 
-    const num_of_params = func_type.func.params.len();
+    const params_num = func_type.func.params.len();
     var new_scope = scope;
 
     var tok_i = func_proto.main_token + 3;
     for (c.extraDataSlice(func_type.func.params, Type.Ref), 0..) |param_type, i| {
-        const param_reg: i8 = -(@sizeOf(Vm.StackFrameHeader) / @sizeOf(usize) + @as(i8, @intCast(num_of_params - i)));
+        const param_reg: i8 = -(@sizeOf(Vm.StackFrameHeader) / @sizeOf(usize) + @as(i8, @intCast(params_num - i)));
 
         const local_scope = try c.scope_arena.allocator().create(Scope.LocalVar);
 
@@ -966,7 +968,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     const bytecode_ptr = try c.constants_arena.allocator().create(Vm.Value.Func);
     bytecode_ptr.* = .{ .bytecode = .{
         .offset = bytecode_offset,
-        .reg_file_size = c.stack_size - before_stack_size,
+        .reg_file_size = c.stack_size - stack_size_before,
     } };
 
     c.constants.items[constant] = bytecode_ptr;
