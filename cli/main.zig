@@ -130,9 +130,15 @@ fn run(
     const file = std.Io.Dir.cwd().openFile(
         io,
         file_path,
-        .{ .mode = .read_only },
-    ) catch {
-        try print(writer, "<r>[Error]<0> Failed to open file '<y>{s}<0>'\n", .{file_path});
+        .{ .mode = .read_only, .allow_directory = false },
+    ) catch |err| {
+        switch (err) {
+            error.BadPathName => try print(writer, "<r>[Error]<0> Invalid path name: <r>{s}<0>\n", .{file_path}),
+            error.IsDir => try print(writer, "<r>[Error]<0> Is a directory: <r>{s}<0>\n", .{file_path}),
+            error.PermissionDenied => try print(writer, "<r>[Error]<0> Permission denied: <r>{s}<0>\n", .{file_path}),
+            error.FileNotFound => try print(writer, "<r>[Error]<0> File not found: <r>{s}<0>\n", .{file_path}),
+            else => try print(writer, "<r>[Error]<0> Failed to open file: <r>{s}<0>\n", .{file_path}),
+        }
         return 1;
     };
     defer file.close(io);
@@ -169,6 +175,7 @@ fn run(
 
         break :blk .{ vm, start_fn };
     };
+    try writer.flush();
 
     defer vm.deinit();
 
