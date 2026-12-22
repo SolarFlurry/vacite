@@ -10,7 +10,7 @@
 
 // Used for the compilation pipeline of a Vacite program.
 typedef struct vac_Compile {
-    alignas(8) uint8_t raw[424];
+    alignas(8) uint8_t raw[432];
 } vac_Compile;
 
 // Stores the data of a declared symbol.
