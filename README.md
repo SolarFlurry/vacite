@@ -97,7 +97,7 @@ int main() {
     return 0;
 
 fail:
-    vac_print_diags(&diags, &c);
+    vac_print_diags(&c);
     vac_deinit(&c);
     return 1;
 }
