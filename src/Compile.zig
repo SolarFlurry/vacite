@@ -1203,7 +1203,7 @@ fn genMaybeCompExpr(
                 return_info,
                 node.data.node_and_extra.node.toOptional(),
                 for_data.body,
-                for_data.@"else",
+                for_data.post.toOptional(),
             ), null };
         },
         .for_cond_else,

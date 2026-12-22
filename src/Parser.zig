@@ -639,7 +639,6 @@ fn parseForExpr(p: *Parser) Error!Node.Index {
         });
     }
 
-    // TODO: parse the `for pre; cond; post {}` form
     const cond = try p.expectExpr();
 
     const maybe_post_expr: ?Node.Index =
@@ -664,7 +663,7 @@ fn parseForExpr(p: *Parser) Error!Node.Index {
                 .extra = try p.addExtraStruct(Node.For{
                     .body = body,
                     .post = post_expr,
-                    .@"else" = .fromOptional(maybe_post_expr),
+                    .@"else" = .fromOptional(maybe_else_body),
                 }),
             } },
         });
