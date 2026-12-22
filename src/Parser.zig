@@ -548,7 +548,7 @@ fn parseControlBody(p: *Parser) Error!Node.Index {
         return try p.parseBlock() orelse unreachable;
     } else {
         _ = try p.expectToken(.colon);
-        return try p.expectExpr();
+        return try p.expectAssignExpr();
     }
 }
 
