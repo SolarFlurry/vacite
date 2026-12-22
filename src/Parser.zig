@@ -64,8 +64,7 @@ fn failToken(p: *Parser, data: Diagnostics.Diagnostic.Data, tok_i: TokenIndex) E
 /// only returns error.ParseError if the current token is `.eof`
 fn resilientError(p: *Parser, data: Diagnostics.Diagnostic.Data, span: Span) Error!void {
     @branchHint(.cold);
-    try p.diagnostics.add(.{
-        .level = .@"error",
+    try p.diagnostics.errors.append(p.gpa, .{
         .span = span,
         .data = data,
     });

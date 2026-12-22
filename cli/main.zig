@@ -10,7 +10,6 @@ const Compile = vacite.Compile;
 const args_parser = @import("args_parser.zig");
 const debug = @import("debug.zig");
 
-// TODO: move debug printing code out of library
 const DebugFlags = packed struct {
     tokens: bool = false,
     ast: bool = false,

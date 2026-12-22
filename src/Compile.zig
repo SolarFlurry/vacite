@@ -68,7 +68,7 @@ pub fn initInPlace(
     out.* = .{
         .ast = .init,
         .gpa = gpa,
-        .diags = .init(gpa),
+        .diags = .init(),
         .scope_arena = scope_arena,
         .constants_arena = constants_arena,
         .stack_size = 0,
@@ -87,7 +87,7 @@ pub fn deinit(c: *Compile) void {
     c.bytecode.deinit(c.gpa);
     c.constants.deinit(c.gpa);
     c.types_extra.deinit(c.gpa);
-    c.diags.deinit();
+    c.diags.deinit(c.gpa);
 
     c.ast.deinit(c.gpa);
 
@@ -107,7 +107,7 @@ pub fn parse(compile: *Compile, source: [:0]const u8) (Parser.Error || Error)!vo
 /// this as `compile` is not used in `Vm`
 pub fn toBytecode(c: *Compile) error{ SemaError, OutOfMemory }!Vm {
     const gpa = c.gpa;
-    if (c.diags.diagnostics.len > 0) return error.SemaError;
+    if (c.diags.errors.len > 0) return error.SemaError;
 
     const vm: Vm = .{
         .arena = c.constants_arena,
@@ -200,7 +200,7 @@ pub fn linkFunc(
     param_types: []const Type.Ref,
 ) Error!void {
     const func = try c.expectSymbolFuncPtr(symbol, ret_type, param_types);
-    if (c.diags.diagnostics.len > 0 or func == null) return;
+    if (c.diags.errors.len > 0 or func == null) return;
     if (func.?.* != .extern_func) {
         try c.emitError(
             .{ .direct_msg = "Function was expected to be extern" },
@@ -216,7 +216,11 @@ pub fn linkFunc(
 }
 
 pub fn emitError(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
-    try c.diags.add(.{ .data = data, .span = span, .level = .@"error" });
+    try c.diags.errors.append(c.gpa, .{ .data = data, .span = span });
+}
+
+pub fn emitWarning(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
+    try c.diags.warnings.append(c.gpa, .{ .data = data, .span = span });
 }
 
 pub fn typesEql(c: *Compile, a: Type.Ref, b: Type.Ref) bool {
@@ -1074,18 +1078,26 @@ fn genBlock(c: *Compile, base: *Scope, block: Node.Index, return_info: *const Re
 
     const stmts = c.ast.extraDataSlice(node.data.extra_range, Node.Index);
 
-    for (stmts) |stmt| {
+    for (stmts, 0..) |stmt, i| {
         const stmt_node = c.ast.getNode(stmt);
         switch (stmt_node.kind) {
             .var_decl => scope = try c.genLocalVarDecl(scope, stmt, return_info),
             else => {
                 const expr_type = try c.genExpr(scope, return_info, stmt);
                 if (c.typesEql(expr_type, .noreturn)) {
+                    if (i < stmts.len - 1) {
+                        try c.emitWarning(
+                            .{ .direct_msg = "Unreachable code" },
+                            c.ast.nodeSpan(stmts[i + 1]),
+                        );
+                    }
                     return .noreturn;
                 }
 
                 if (!c.typesEql(expr_type, .void)) {
-                    // TODO: add a warning diagnostic when result of expression is unused
+                    try c.emitWarning(.{ .unused_expr_result = .{
+                        .unused_expr_type = expr_type,
+                    } }, c.ast.nodeSpan(stmt));
                 }
             },
         }

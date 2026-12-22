@@ -2,11 +2,15 @@ let one = 1;
 
 func run() int {
     var foo = 1 + 1;
-    foo = one + 2 * 3;
+    if true: foo = one + 2 * 3;
     return foo - 4 / 5 + 6;
 }
 
 func main() void {
+    if false {
+        var foo = true;
+        for foo {}
+    }
     var i = 0;
     for i < 10; i = i + 1 {}
 

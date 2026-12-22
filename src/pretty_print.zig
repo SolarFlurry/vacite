@@ -1,5 +1,40 @@
 const std = @import("std");
 
+pub const Graphic = enum {
+    reset,
+    bold,
+    dim,
+    italic,
+    underline,
+    // colors
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+
+    pub fn toCode(g: Graphic) []const u8 {
+        return switch (g) {
+            .reset => "0",
+            .bold => "1",
+            .dim => "2",
+            .italic => "3",
+            .underline => "4",
+            .black => "30",
+            .red => "31",
+            .green => "32",
+            .yellow => "33",
+            .blue => "34",
+            .magenta => "35",
+            .cyan => "36",
+            .white => "37",
+        };
+    }
+};
+
 pub fn allocPrint(
     a: std.mem.Allocator,
     comptime fmt: []const u8,
@@ -33,10 +68,16 @@ pub fn allocPrint(
 ///  <m> magenta
 ///  <c> cyan
 ///  <w> white
+/// special:
+///  <!> get a Graphic from the `args`
 ///
 ///  You can chain them together like so:
 ///   <Br> bold red
 ///   <id> italic dim
+///
+///  You can also chain together <!>:
+///   <!!> 2 args
+///   <b!!> bold 2 args
 pub fn print(w: *std.Io.Writer, comptime fmt: []const u8, args: anytype) std.Io.Writer.Error!void {
     const assert = std.debug.assert;
 
@@ -125,7 +166,17 @@ pub fn print(w: *std.Io.Writer, comptime fmt: []const u8, args: anytype) std.Io.
 
         if (brace_kind == '<') {
             literal = literal ++ "\x1b[";
-            inline for (fmt[fmt_begin..fmt_end], 1..) |c, j| {
+            inline for (fmt[fmt_begin..fmt_end], 1..) |c, j| loop: {
+                if (j > 0) literal = literal ++ ";";
+                if (c == '!') {
+                    const arg_pos = comptime arg_state.nextArg(null) orelse @compileError("too few arguments");
+                    const value: Graphic = @field(args, field_names[arg_pos]);
+                    try w.writeAll(literal);
+                    try w.writeAll(value.toCode());
+                    literal = "";
+                    break :loop;
+                }
+
                 literal = literal ++ switch (c) {
                     '0' => "0",
                     'B' => "1",
@@ -140,8 +191,13 @@ pub fn print(w: *std.Io.Writer, comptime fmt: []const u8, args: anytype) std.Io.
                     'm' => "35",
                     'c' => "36",
                     'w' => "37",
+                    '!' => blk: {
+                        const arg_pos = comptime arg_state.nextArg(null) orelse @compileError("too few arguments");
+                        const value: Graphic = @field(args, field_names[arg_pos]);
+                        break :blk value.toCode();
+                    },
                     else => @compileError(std.fmt.comptimePrint("unknown ANSI format '{c}'", .{c})),
-                } ++ if (j == fmt_end - fmt_begin) "" else ";";
+                };
             }
             literal = literal ++ "m";
             continue;

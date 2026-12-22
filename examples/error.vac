@@ -1,11 +1,14 @@
 let hello = hello;
 
 func fib() int {
+    fib();
     return "42";
+    println("hello world");
 }
 
 func main(argc int, argv str) bool {
     let foo str = 5 + 9;
+    foo = hello;
     return (return) + foo;
 }
 
