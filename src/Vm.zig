@@ -2,8 +2,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 
-pub const BytecodeArray = @import("Vm/BytecodeArray.zig");
-
 const Vm = @This();
 stack: std.ArrayList(usize),
 constants: []const *const anyopaque,
