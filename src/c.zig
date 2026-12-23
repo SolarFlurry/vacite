@@ -33,8 +33,6 @@ pub const Vm = ToCType(vacite.Vm);
 pub const Value = ToCType(vacite.Vm.Value);
 /// A function a function contained in `vac_Vm`.
 pub const Func = ToCType(vacite.Vm.Value.Func);
-/// Represents a reference to a type during compilation.
-pub const Type = u32;
 
 /// A string storing its length and is not guaranteed to be null terminated.
 pub const String = extern struct {
@@ -63,7 +61,8 @@ pub const ZString = extern struct {
     }
 };
 
-pub const BuiltinTypes = enum(u32) {
+/// Represents a reference to a type during compilation.
+pub const Type = enum(u32) {
     const Ref = vacite.Compile.Type.Ref;
 
     Type_INT = @backingInt(Ref.int),
@@ -137,7 +136,7 @@ pub export fn vac_expect_func(
 ) Func {
     return .from(c.asPtr().expectSymbolFunc(
         symbol.to(),
-        @fromBackingInt(ret_type),
+        @fromBackingInt(@backingInt(ret_type)),
         @ptrCast(params[0..num_of_params]),
     ) catch |err| switch (err) {
         error.OutOfMemory => std.process.exit(1),
@@ -162,7 +161,7 @@ pub export fn vac_link_func(
         symbol.to(),
         @ptrCast(func_to_link),
         ctx,
-        @fromBackingInt(ret_type),
+        @fromBackingInt(@backingInt(ret_type)),
         @ptrCast(params[0..params_len]),
     ) catch |err| switch (err) {
         error.OutOfMemory => std.process.exit(1),

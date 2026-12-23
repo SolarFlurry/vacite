@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdalign.h>
 
 #define vac_STR(cstr) (vac_String){.len = sizeof("" cstr "")-1, .ptr = cstr}
 #define vac_ZSTR(cstr) (vac_ZString){.len = sizeof("" cstr "")-1, .ptr = cstr}
@@ -33,9 +34,6 @@ typedef struct vac_Func {
     alignas(8) uint8_t raw[24];
 } vac_Func;
 
-// Represents a reference to a type during compilation.
-typedef uint32_t vac_Type;
-
 // A string storing its length and is not guaranteed to be null terminated.
 typedef struct vac_String {
     size_t len;
@@ -48,7 +46,8 @@ typedef struct vac_ZString {
     char const *ptr;
 } vac_ZString;
 
-typedef enum vac_BuiltinTypes : uint32_t {
+// Represents a reference to a type during compilation.
+typedef enum vac_Type : uint32_t {
     vac_Type_INT = 0,
     vac_Type_REAL = 1,
     vac_Type_BOOL = 2,
@@ -56,7 +55,7 @@ typedef enum vac_BuiltinTypes : uint32_t {
     vac_Type_TYPE = 4,
     vac_Type_VOID = 5,
     vac_Type_NORETURN = 6
-} vac_BuiltinTypes;
+} vac_Type;
 
 // A possible result of some `vac_` functions.
 typedef enum vac_Error : uint8_t {
@@ -86,14 +85,14 @@ void vac_expect_symbol(vac_Compile *c, vac_String symbol, vac_Symbol *out);
 
 // Expects a symbol to be a function of type `(params) -> ret_type`, emitting an
 // error if it is not, returning a `vac_Func`.
-vac_Func vac_expect_func(vac_Compile *c, vac_Symbol symbol, uint32_t ret_type, uint32_t num_of_params, uint32_t const *params);
+vac_Func vac_expect_func(vac_Compile *c, vac_Symbol symbol, vac_Type ret_type, uint32_t num_of_params, vac_Type const *params);
 
 // Links a function symbol to a C function, emitting an error if it is not a function
 // like the `vac_expect_func` function.
 //
 // The `ctx` parameter is a pointer that will be passed to the linked function,
 // allowing you to pass and modify arbitrary data in the linked function.
-void vac_link_func(vac_Compile *c, vac_Symbol symbol, void (*func_to_link)(vac_Vm *, void *), void *ctx, uint32_t ret_type, uint32_t params_len, uint32_t const *params);
+void vac_link_func(vac_Compile *c, vac_Symbol symbol, void (*func_to_link)(vac_Vm *, void *), void *ctx, vac_Type ret_type, uint32_t params_len, vac_Type const *params);
 
 // Gets a symbol, and if it exists, returns `true`, else returns `false`.
 bool vac_get_symbol(vac_Compile *c, vac_String symbol, vac_Symbol *out);

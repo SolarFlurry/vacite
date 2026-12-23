@@ -69,37 +69,34 @@ fn TypeFmt(comptime TypeMap: type, comptime T: type) type {
                 c_char => try fmt.printAtomicType("char", writer),
                 c_int => try fmt.printAtomicType("int", writer),
                 anyopaque => try fmt.printAtomicType("void", writer),
-                else => {
-                    const type_info = @typeInfo(T);
-                    switch (type_info) {
-                        .int => |int| {
-                            try writer.print("{s}int{d}_t {s}", .{
-                                if (int.signedness == .signed) "" else "u",
-                                int.bits,
-                                fmt.inner_decl,
-                            });
-                            return;
-                        },
-                        .pointer => |pointer| {
-                            try typeFmt(pointer.child, TypeMap, try fmt.arena.print("{s}*{s}", .{
-                                if (pointer.attrs.@"const" and @typeInfo(pointer.child) != .@"fn") "const " else "",
-                                fmt.inner_decl,
-                            }), fmt.arena).format(writer);
-                        },
-                        .@"fn" => |func| {
-                            try writer.print("{f} ({s})(", .{
-                                typeFmt(func.return_type.?, TypeMap, "", fmt.arena),
-                                fmt.inner_decl,
-                            });
+                else => switch (@typeInfo(T)) {
+                    .int => |int| {
+                        try writer.print("{s}int{d}_t", .{
+                            if (int.signedness == .signed) "" else "u",
+                            int.bits,
+                        });
+                        if (fmt.inner_decl.len > 0) try writer.print(" {s}", .{fmt.inner_decl});
+                        return;
+                    },
+                    .pointer => |pointer| {
+                        try typeFmt(pointer.child, TypeMap, try fmt.arena.print("{s}*{s}", .{
+                            if (pointer.attrs.@"const" and @typeInfo(pointer.child) != .@"fn") "const " else "",
+                            fmt.inner_decl,
+                        }), fmt.arena).format(writer);
+                    },
+                    .@"fn" => |func| {
+                        try writer.print("{f} ({s})(", .{
+                            typeFmt(func.return_type.?, TypeMap, "", fmt.arena),
+                            fmt.inner_decl,
+                        });
 
-                            inline for (func.param_types, 0..) |param_type, i| {
-                                if (i > 0) try writer.writeAll(", ");
-                                try typeFmt(param_type.?, TypeMap, "", fmt.arena).format(writer);
-                            }
-                            try writer.writeByte(')');
-                        },
-                        else => try fmt.printAtomicType((TypeMap.get(T) orelse @typeName(T)), writer),
-                    }
+                        inline for (func.param_types, 0..) |param_type, i| {
+                            if (i > 0) try writer.writeAll(", ");
+                            try typeFmt(param_type.?, TypeMap, "", fmt.arena).format(writer);
+                        }
+                        try writer.writeByte(')');
+                    },
+                    else => try fmt.printAtomicType((TypeMap.get(T) orelse @typeName(T)), writer),
                 },
             }
         }
@@ -123,6 +120,7 @@ pub fn main(init: std.process.Init) !u8 {
         \\#include <stdint.h>
         \\#include <stddef.h>
         \\#include <stdbool.h>
+        \\#include <stdalign.h>
         \\
         \\#define vac_STR(cstr) (vac_String){.len = sizeof("" cstr "")-1, .ptr = cstr}
         \\#define vac_ZSTR(cstr) (vac_ZString){.len = sizeof("" cstr "")-1, .ptr = cstr}
@@ -170,7 +168,7 @@ pub fn main(init: std.process.Init) !u8 {
             }
 
             if (type_info == .@"enum") {
-                try writer.print("\ntypedef enum {s} : {f}{{\n", .{
+                try writer.print("\ntypedef enum {s} : {f} {{\n", .{
                     name,
                     typeFmt(type_info.@"enum".tag_type, empty_type_map, "", arena),
                 });
