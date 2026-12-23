@@ -59,14 +59,15 @@ pub fn main(init: std.process.Init) u8 {
         .dbg = parseDbg,
     }, init.minimal.args, arena, &diag) catch |err| {
         switch (err) {
-            error.LoneSingleDash => print(writer, "<r>[Error]<0> Lone single dash\n", .{}) catch {},
-            error.SingleDashLong => print(writer, "<r>[Error]<0> Single dash on a long form option '{s}'\n", .{diag.offender}) catch {},
-            error.UnexpectedArg => print(writer, "<r>[Error]<0> Unexpected arg '{s}'\n", .{diag.offender}) catch {},
-            error.UnknownOption => print(writer, "<r>[Error]<0> Unknown option '{s}'\n", .{diag.offender}) catch {},
-            error.UnknownDebugFlag => print(writer, "<r>[Error]<0> Unknown debug flag '{s}', the accepted values are 't', 'a' and 'b'\n", .{diag.offender}) catch {},
+            error.LoneSingleDash => cliError(writer, "Unexpected argument: <r>{s}<0>", .{diag.offender}),
+            error.SingleDashLong => cliError(writer, "Single dash on a long form option: <r>{s}<0>", .{diag.offender}),
+            error.UnexpectedArg => cliError(writer, "Extra argument: <r>{s}<0>", .{diag.offender}),
+            error.UnknownOption => cliError(writer, "Unknown option: <r>{s}<0>", .{diag.offender}),
+            error.UnknownDebugFlag => cliError(writer, "Unknown debug flag: <r>{s}<0>, expected combination of <g>t<0>, <g>a<0> or <g>b<0>", .{diag.offender}),
             error.NotEnoughArgs => {
                 writer.writeAll(helpString) catch {};
-                print(writer, "\n<r>[Error]<0> Not enough arguments\n", .{}) catch {};
+                writer.writeByte('\n') catch {};
+                cliError(writer, "Not enough arguments", .{});
             },
             else => {},
         }
@@ -91,9 +92,7 @@ pub fn main(init: std.process.Init) u8 {
                 else => 1,
             };
         },
-        .fmt => {
-            print(writer, "<r>[Error]<0> fmt command not implemented yet\n", .{}) catch {};
-        },
+        .fmt => cliError(writer, "fmt command not implemented yet", .{}),
         .none => {
             if (res.opts.version) {
                 writer.writeAll("0.0.1\n") catch {};
@@ -109,6 +108,10 @@ pub fn main(init: std.process.Init) u8 {
     }
 
     return 0;
+}
+
+fn cliError(writer: *std.Io.Writer, comptime fmt: []const u8, args: anytype) void {
+    print(writer, "<rB>[Error]<0> " ++ fmt ++ "\n", args) catch {};
 }
 
 fn builtinPrint(vm: *Vm, writer: *std.Io.Writer) callconv(.c) void {
@@ -133,11 +136,11 @@ fn run(
         .{ .mode = .read_only, .allow_directory = false },
     ) catch |err| {
         switch (err) {
-            error.BadPathName => try print(writer, "<r>[Error]<0> Invalid path name: <r>{s}<0>\n", .{file_path}),
-            error.IsDir => try print(writer, "<r>[Error]<0> Is a directory: <r>{s}<0>\n", .{file_path}),
-            error.PermissionDenied => try print(writer, "<r>[Error]<0> Permission denied: <r>{s}<0>\n", .{file_path}),
-            error.FileNotFound => try print(writer, "<r>[Error]<0> File not found: <r>{s}<0>\n", .{file_path}),
-            else => try print(writer, "<r>[Error]<0> Failed to open file: <r>{s}<0>\n", .{file_path}),
+            error.BadPathName => cliError(writer, "Invalid path name: <r>{s}<0>", .{file_path}),
+            error.IsDir => cliError(writer, "Is a directory: <r>{s}<0>", .{file_path}),
+            error.PermissionDenied => cliError(writer, "Permission denied: <r>{s}<0>", .{file_path}),
+            error.FileNotFound => cliError(writer, "File not found: <r>{s}<0>", .{file_path}),
+            else => cliError(writer, "Failed to open file: <r>{s}<0>", .{file_path}),
         }
         return 1;
     };
