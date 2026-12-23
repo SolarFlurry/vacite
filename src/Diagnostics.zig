@@ -108,6 +108,11 @@ pub const Diagnostic = struct {
         unused_expr_result: struct {
             unused_expr_type: Type.Ref,
         },
+        undeclared_ident: TokenIndex,
+        assign_to_constant: struct {
+            variable_token: TokenIndex,
+            decl_node: Node.OptionalIndex,
+        },
     };
 
     pub fn write(
@@ -147,7 +152,7 @@ pub const Diagnostic = struct {
                 });
 
                 labels.appendAssumeCapacity(.{
-                    .message = try arena.print("Matching {s}", .{ast.tokenTag(d.prev).describe()}),
+                    .message = try arena.print("The previous matching {s}", .{ast.tokenTag(d.prev).describe()}),
                     .span = ast.tokenSpan(d.prev),
                 });
             },
@@ -288,8 +293,24 @@ pub const Diagnostic = struct {
                     .span = s.span,
                 });
             },
-            .unused_expr_result => |d| {
-                try print(writer, "Unused result of expression of type <!>{f}<0>\n", .{ g, d.unused_expr_type.fmt(c) });
+            .unused_expr_result => |d| try print(writer, "Unused result of expression of type <!>{f}<0>\n", .{ g, d.unused_expr_type.fmt(c) }),
+            .undeclared_ident => |d| try print(writer, "Use of undeclared identifier <!>{s}<0>\n", .{ g, c.ast.tokenString(d) }),
+            .assign_to_constant => |d| {
+                try print(writer, "Cannot assign to constant variable\n", .{});
+
+                labels.appendAssumeCapacity(.{
+                    .message = try printA(arena, "Assignment to constant variable <!>{s}<0>", .{
+                        g, ast.tokenString(d.variable_token),
+                    }),
+                    .span = s.span,
+                });
+
+                if (d.decl_node.toOptional()) |decl_node| {
+                    labels.appendAssumeCapacity(.{
+                        .message = "Variable declared here",
+                        .span = ast.nodeSpan(decl_node),
+                    });
+                }
             },
         }
 

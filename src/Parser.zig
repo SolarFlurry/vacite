@@ -272,6 +272,14 @@ fn parseFuncDecl(p: *Parser) Error!Node.Index {
     });
 
     if (maybe_extern_token) |extern_token| {
+        const block = try p.parseBlock();
+        if (block != null) {
+            const block_token = p.nodes.items(.main_token)[@backingInt(block.?)];
+            try p.resilientError(
+                .{ .direct_msg = "Extern functions cannot have a body" },
+                p.tokenSpan(block_token),
+            );
+        }
         return p.addNode(.{
             .kind = .extern_func_decl,
             .main_token = extern_token,

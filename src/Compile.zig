@@ -1135,7 +1135,7 @@ fn genCompExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!struct { Type
     if (expr_type == .poison) return .{ .poison, undefined };
 
     try c.emitError(
-        .{ .direct_msg = "Expression cannot be evaluated at compile time" },
+        .{ .direct_msg = "This expression cannot be evaluated at compile time" },
         c.ast.nodeSpan(expr),
     );
     return .{ .poison, undefined };
@@ -1464,10 +1464,10 @@ fn genLvalExpr(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type
             };
 
             if (!symbol.is_mutable) {
-                try c.emitError(
-                    .{ .direct_msg = "Cannot assign to constant" },
-                    c.ast.nodeSpan(node),
-                );
+                try c.emitError(.{ .assign_to_constant = .{
+                    .variable_token = lvalue.main_token,
+                    .decl_node = symbol.decl_node,
+                } }, c.ast.nodeSpan(node));
                 return .{ .poison, 0 };
             }
 
