@@ -45,7 +45,13 @@ pub const TokenSet = struct {
 
 const tok_sets = struct {
     pub const decl_start: TokenSet = .init(&.{ .keyword_let, .keyword_func });
-    pub const expr_start: TokenSet = .init(&.{ .identifier, .int_literal, .string_literal });
+    pub const expr_start: TokenSet = .init(&.{
+        .identifier,
+        .int_literal,
+        .string_literal,
+        .keyword_if,
+        .keyword_for,
+    });
 };
 
 pub const Error = error{ParseError} || Allocator.Error;
@@ -109,6 +115,14 @@ fn expectToken(p: *Parser, expected: Lexer.Token.Tag) Error!TokenIndex {
 fn eatToken(p: *Parser, expected: Token.Tag) ?TokenIndex {
     if (p.tokenTag(p.tok_i) != expected) return null;
     return p.nextToken();
+}
+
+fn eatTokens(p: *Parser, tokens: []const Token.Tag) ?TokenIndex {
+    const next_tokens = p.tokens.items(.tag)[p.tok_i..];
+    if (!std.mem.startsWith(Token.Tag, next_tokens, tokens)) return null;
+    const result = p.tok_i;
+    p.tok_i += @intCast(tokens.len);
+    return result;
 }
 
 fn expectClosingToken(p: *Parser, closing: Token.Tag, prev: TokenIndex) Error!TokenIndex {
@@ -476,6 +490,21 @@ fn parseSuffixExpr(p: *Parser) Error!?Node.Index {
                     .main_token = token,
                 });
             },
+            .period => blk: {
+                const period_token = p.nextToken();
+                const next_token = p.tokenTag(p.tok_i);
+                switch (next_token) {
+                    .identifier => {
+                        p.tok_i += 1;
+                        break :blk try p.addNode(.{
+                            .main_token = period_token,
+                            .kind = .member_access,
+                            .data = .{ .node = operand },
+                        });
+                    },
+                    else => return p.failError(.{ .expected_after_period = next_token }, p.tokenSpan(p.tok_i)),
+                }
+            },
             else => break,
         };
 
@@ -516,9 +545,10 @@ fn parsePrimaryTypeExpr(p: *Parser) Error!?Node.Index {
             _ = try p.expectClosingToken(.r_paren, l_paren_tok);
             return expr;
         },
-        .l_brace => return try p.parseLBraceType(),
+        .l_brace => return try p.parseLBraceExpr(),
         .keyword_if => return try p.parseIfExpr(),
         .keyword_for => return try p.parseForExpr(),
+        .keyword_namespace => return try p.expectNamespaceExpr(),
         else => return null,
     };
 
@@ -529,21 +559,73 @@ fn parsePrimaryTypeExpr(p: *Parser) Error!?Node.Index {
     });
 }
 
-/// parse a type that starts with the `{` token, could be a struct, tuple or union
-/// type.
-/// TODO: currently only expects a struct type with no fields
-fn parseLBraceType(p: *Parser) Error!Node.Index {
+/// parses an expression of form { a, b } or { a = x, b = y }, and not a namespace
+fn parseLBraceExpr(p: *Parser) Error!Node.Index {
     const lbrace_token = p.eatToken(.l_brace) orelse unreachable;
 
-    const container = try p.reserveNode();
+    const scratch_top = p.scratch.items.len;
+    defer p.scratch.shrinkRetainingCapacity(scratch_top);
 
+    const expr = try p.reserveNode();
+
+    if (p.eatTokens(&.{ .identifier, .equal })) |_| {
+        try p.scratch.append(p.gpa, try p.expectTypeExpr());
+        while (true) {
+            switch (p.tokenTag(p.tok_i)) {
+                .comma => p.tok_i += 1,
+                .r_brace => {
+                    p.tok_i += 1;
+                    break;
+                },
+                else => _ = try p.expectClosingToken(.r_brace, lbrace_token),
+            }
+            if (p.eatToken(.r_brace)) |_| break;
+            if (p.eatTokens(&.{ .identifier, .equal }) == null) return p.failToken(
+                .{ .direct_msg = "Expected field initialiser" },
+                p.tok_i,
+            );
+            try p.scratch.append(p.gpa, try p.expectTypeExpr());
+        }
+
+        return p.setNode(expr, .{
+            .kind = .struct_init,
+            .main_token = lbrace_token,
+            .data = .{ .extra_range = try p.listToSpan(p.scratch.items[scratch_top..]) },
+        });
+    }
+
+    while (true) {
+        switch (p.tokenTag(p.tok_i)) {
+            .comma => p.tok_i += 1,
+            .r_brace => {
+                p.tok_i += 1;
+                break;
+            },
+            else => _ = try p.expectClosingToken(.r_brace, lbrace_token),
+        }
+        if (p.eatToken(.r_brace)) |_| break;
+        try p.scratch.append(p.gpa, try p.expectTypeExpr());
+    }
+
+    return p.setNode(expr, .{
+        .kind = .array_init,
+        .main_token = lbrace_token,
+        .data = .{ .extra_range = try p.listToSpan(p.scratch.items[scratch_top..]) },
+    });
+}
+
+fn expectNamespaceExpr(p: *Parser) Error!Node.Index {
+    const namespace_token = p.eatToken(.keyword_namespace) orelse unreachable;
+    const lbrace_token = try p.expectToken(.l_brace);
+
+    const node = try p.reserveNode();
     const decls = try p.parseContainerMembers();
+
     _ = try p.expectClosingToken(.r_brace, lbrace_token);
 
-    p.nodes.items(.data)[0] = .{ .extra_range = decls };
-    return p.setNode(container, .{
-        .main_token = lbrace_token,
-        .kind = .struct_type,
+    return p.setNode(node, .{
+        .main_token = namespace_token,
+        .kind = .namespace,
         .data = .{ .extra_range = decls },
     });
 }

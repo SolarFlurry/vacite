@@ -280,16 +280,23 @@ pub const CompVal = union(enum) {
 
 pub const DeclSymbol = union(enum) {
     analysed: Symbol,
-    non_analysed: Node.Index,
+    non_analysed: struct {
+        decl_node: Node.Index,
+        parent_scope: *Scope,
+    },
     /// This decl is currently under analysic. Used to find recursive references
     analysing: Node.Index,
 
-    /// assumes `decl_symbol` is not `.analysing`
-    pub fn toSymbol(decl_symbol: DeclSymbol, c: *Compile, scope: *Scope) Error!?Symbol {
+    /// Returns `null` if there is a circular reference
+    pub fn toSymbol(decl_symbol: DeclSymbol, c: *Compile) Error!?Symbol {
         switch (decl_symbol) {
             .analysed => |d| return d,
-            .non_analysed => |d| return try c.genDecl(scope, d),
-            .analysing => unreachable,
+            .non_analysed => |d| return try c.genDecl(d.parent_scope, d.decl_node),
+            .analysing => {
+                // TODO: make better circular reference error message
+                try c.emitError(.{ .direct_msg = "Circular reference" }, c.ast.nodeSpan(decl_symbol.analysing));
+                return null;
+            },
         }
     }
 };
@@ -525,12 +532,7 @@ pub const Scope = struct {
                     const container = scope.cast(Container);
 
                     const decl_symbol = c.getNamespace(container.namespace).decls.get(ident) orelse continue;
-                    if (decl_symbol == .analysing) {
-                        // TODO: make better circular reference error message
-                        try c.emitError(.{ .direct_msg = "Circular reference" }, c.ast.nodeSpan(decl_symbol.analysing));
-                        return .nullVal(decl_symbol.analysing.toOptional());
-                    }
-                    return decl_symbol.toSymbol(c, scope);
+                    return try decl_symbol.toSymbol(c) orelse return .nullVal(decl_symbol.analysing.toOptional());
                 },
             }
         }
@@ -600,6 +602,16 @@ const ReturnInfo = union(enum) {
     },
 };
 
+/// represents some result of a block, such as a do {...} or a for {...} etc.
+const BlockResult = struct {
+    kind: enum {
+        @"for",
+        do,
+    },
+    result_type: Type.Ref,
+    out_address: u32,
+};
+
 fn getType(c: *const Compile, t: Type.Ref) Type {
     assert(t.isIdx());
     return c.types.get(@backingInt(t) - Type.Ref.static_len);
@@ -626,6 +638,7 @@ fn commonType(c: *Compile, a: Type.Ref, b: Type.Ref) Type.Ref {
         return .real;
     }
 
+    // The types are not compatible
     unreachable;
 }
 
@@ -795,13 +808,16 @@ pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Erro
         if (slot.found_existing) {
             try c.emitError(.{ .name_defined_multiple_times = .{
                 .name_tok = decl.main_token + 1,
-                .prev_def = slot.value_ptr.non_analysed.toOptional(),
+                .prev_def = slot.value_ptr.non_analysed.decl_node.toOptional(),
             } }, c.ast.tokenSpan(decl.main_token + 1));
 
             continue;
         }
 
-        slot.value_ptr.* = .{ .non_analysed = decl_node };
+        slot.value_ptr.* = .{ .non_analysed = .{
+            .parent_scope = &container_scope.base,
+            .decl_node = decl_node,
+        } };
     }
 
     for (c.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
@@ -865,37 +881,48 @@ fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbol {
     return symbol;
 }
 
+fn genExternFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
+    assert(scope.kind == .container);
+    const decl = c.ast.getNode(node);
+    assert(decl.kind == .extern_func_decl);
+
+    const container = scope.cast(Scope.Container);
+
+    const slot = c.getNamespace(container.namespace)
+        .decls
+        .getOrPutAssumeCapacity(c.ast.tokenString(decl.main_token + 2));
+
+    if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node);
+    assert(slot.value_ptr.* == .analysed);
+
+    slot.value_ptr.analysed.decl_node = node.toOptional();
+
+    const func = try c.constants_arena.allocator().create(Vm.Value.Func);
+    func.* = .{ .extern_func = undefined };
+    c.constants.items[slot.value_ptr.analysed.value.comp_value.constant] = @ptrCast(func);
+    return;
+}
+
 fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
+    // TODO: lazy function bytecode generation and analysis. its causing namespace bugs.
     assert(scope.kind == .container);
 
     const stack_size_before = c.stack_size;
     defer c.stack_size = stack_size_before;
 
     const decl = c.ast.getNode(node);
-    const container = scope.cast(Scope.Container);
 
     if (decl.kind == .extern_func_decl) {
-        const slot = c.getNamespace(container.namespace)
-            .decls
-            .getOrPutAssumeCapacity(c.ast.tokenString(decl.main_token + 2));
-
-        if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node);
-        assert(slot.value_ptr.* == .analysed);
-
-        slot.value_ptr.analysed.decl_node = node.toOptional();
-
-        const func = try c.constants_arena.allocator().create(Vm.Value.Func);
-        func.* = .{ .extern_func = undefined };
-        c.constants.items[slot.value_ptr.analysed.value.comp_value.constant] = @ptrCast(func);
+        try c.genExternFuncDecl(scope, node);
         return;
     }
+    assert(decl.kind == .func_decl);
 
+    const container = scope.cast(Scope.Container);
     const ident = c.ast.tokenString(decl.main_token + 1);
     const slot = c.getNamespace(container.namespace)
         .decls
         .getOrPutAssumeCapacity(ident);
-
-    assert(decl.kind == .func_decl);
 
     const func_proto = c.ast.getNode(decl.data.node_and_node.@"0");
 
@@ -1182,12 +1209,23 @@ fn genMaybeCompExpr(
 ) Error!struct { Type.Ref, ?CompVal } {
     const node = c.ast.getNode(expr);
     return switch (node.kind) {
+        .struct_init,
+        .array_init,
+        => @panic("init stuff not implemented yet"),
+        .tuple_type,
+        .struct_type,
+        .union_type,
+        => @panic("cool types not implemented yet"),
+        .namespace => .{ .type, .{ .type = try c.addType(.{ .@"struct" = .{
+            .namespace = try c.genContainerDecls(scope, node.data.extra_range),
+        } }) } },
         .assign_op => {
             try c.genAssignment(scope, return_info, expr);
             return .{ .void, null };
         },
         .infix_op => try c.genBinOp(scope, node, return_info),
         .prefix_op => try c.genUnOp(scope, return_info, expr),
+        .member_access => try c.genMemberAccess(scope, return_info, expr),
         .forever => .{ try c.genFor(scope, return_info, .none, node.data.node, .none), null },
         .for_cond => .{ try c.genFor(
             scope,
@@ -1209,51 +1247,9 @@ fn genMaybeCompExpr(
         .for_cond_else,
         => @panic("For with else not implemented yet"),
         .int_literal => .{ .int, .{ .int = @intCast(try c.intFromToken(node.main_token)) } },
-        .identifier => {
-            const token = c.ast.tokens.get(node.main_token);
-            const name = c.ast.source[token.loc.start..token.loc.end];
-
-            const symbol = try scope.getSymbol(c, name) orelse {
-                try c.emitError(
-                    .{ .direct_msg = "Use of undeclared identifier" },
-                    c.ast.tokenSpan(node.main_token),
-                );
-                return .{ .poison, null };
-            };
-
-            switch (symbol.value) {
-                .reg => |reg| {
-                    try c.emitOp(.load_from_reg);
-                    try c.emitVal(reg);
-                },
-                .comp_value => |val| return .{ symbol.type, val },
-            }
-            return .{ symbol.type, null };
-        },
+        .identifier => try c.genVariable(scope, expr),
         .block => .{ try c.genBlock(scope, expr, return_info), null },
-        .string_literal => {
-            const token_string = c.ast.tokenString(node.main_token);
-            assert(token_string.len >= 2);
-            assert(token_string[0] == '"');
-            assert(token_string[token_string.len - 1] == '"');
-
-            const string_splice = token_string[1 .. token_string.len - 1];
-
-            const string_ptr = try c.constants_arena.allocator().alignedAlloc(
-                u8,
-                .fromByteUnits(@alignOf(Vm.Value.StringHeader)),
-                @sizeOf(Vm.Value.StringHeader) + string_splice.len,
-            );
-            const string_header: *Vm.Value.StringHeader = @ptrCast(string_ptr);
-
-            string_header.len = string_splice.len;
-            @memcpy(string_ptr[@sizeOf(Vm.Value.StringHeader)..], string_splice);
-
-            const string_constant: u32 = @intCast(c.constants.items.len);
-            try c.constants.append(c.gpa, string_ptr.ptr);
-
-            return .{ .str, .{ .constant = string_constant } };
-        },
+        .string_literal => try c.genStringLiteral(expr),
         .func_call => .{ try c.genFuncCall(scope, return_info, expr), null },
         .@"return" => .{ try c.genReturn(scope, expr, return_info), null },
         .@"if" => try c.genIfSimple(scope, return_info, expr),
@@ -1417,6 +1413,95 @@ fn genUnOp(
     }
 }
 
+fn genMemberAccess(
+    c: *Compile,
+    scope: *Scope,
+    return_info: *const ReturnInfo,
+    node: Node.Index,
+) Error!struct { Type.Ref, ?CompVal } {
+    const member_access = c.ast.getNode(node);
+    const lhs_type, const maybe_lhs_val = try c.genMaybeCompExpr(scope, return_info, member_access.data.node);
+
+    if (!c.typesEql(lhs_type, .type)) {
+        try c.emitError(.{ .expected_type = .{
+            .expected = .type,
+            .found = lhs_type,
+        } }, c.ast.nodeSpan(member_access.data.node));
+        return .{ .poison, null };
+    }
+
+    const lhs_val = maybe_lhs_val.?; // A type should resolve to a CompVal
+    assert(lhs_val == .type);
+
+    const type_data = c.getType(lhs_val.type);
+    if (type_data != .@"struct") {
+        // TODO: remove placeholder and use an actual diagnostic
+        try c.emitError(.{ .direct_msg = "Type <placeholder> is not a namespace" }, c.ast.nodeSpan(node));
+        return .{ .poison, null };
+    }
+
+    const namespace = c.getNamespace(type_data.@"struct".namespace);
+    const member = namespace.decls.get(c.ast.tokenString(member_access.main_token + 1)) orelse {
+        // TODO: use an actual diagnostic variant
+        try c.emitError(.{ .direct_msg = "Type <placeholder> has no member named <member name>" }, c.ast.nodeSpan(node));
+        return .{ .poison, null };
+    };
+    const member_symbol = try member.toSymbol(c) orelse return .{ .poison, null };
+    assert(member_symbol.value == .comp_value);
+
+    return .{ member_symbol.type, member_symbol.value.comp_value };
+}
+
+fn genVariable(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type.Ref, ?CompVal } {
+    const variable = c.ast.getNode(node);
+
+    const token = c.ast.tokens.get(variable.main_token);
+    const name = c.ast.source[token.loc.start..token.loc.end];
+
+    const symbol = try scope.getSymbol(c, name) orelse {
+        try c.emitError(
+            .{ .undeclared_ident = variable.main_token },
+            c.ast.tokenSpan(variable.main_token),
+        );
+        return .{ .poison, null };
+    };
+
+    switch (symbol.value) {
+        .reg => |reg| {
+            try c.emitOp(.load_from_reg);
+            try c.emitVal(reg);
+        },
+        .comp_value => |val| return .{ symbol.type, val },
+    }
+    return .{ symbol.type, null };
+}
+
+fn genStringLiteral(c: *Compile, node: Node.Index) Error!struct { Type.Ref, ?CompVal } {
+    const string = c.ast.getNode(node);
+
+    const token_string = c.ast.tokenString(string.main_token);
+    assert(token_string.len >= 2);
+    assert(token_string[0] == '"');
+    assert(token_string[token_string.len - 1] == '"');
+
+    const string_splice = token_string[1 .. token_string.len - 1];
+
+    const string_ptr = try c.constants_arena.allocator().alignedAlloc(
+        u8,
+        .fromByteUnits(@alignOf(Vm.Value.StringHeader)),
+        @sizeOf(Vm.Value.StringHeader) + string_splice.len,
+    );
+    const string_header: *Vm.Value.StringHeader = @ptrCast(string_ptr);
+
+    string_header.len = string_splice.len;
+    @memcpy(string_ptr[@sizeOf(Vm.Value.StringHeader)..], string_splice);
+
+    const string_constant: u32 = @intCast(c.constants.items.len);
+    try c.constants.append(c.gpa, string_ptr.ptr);
+
+    return .{ .str, .{ .constant = string_constant } };
+}
+
 /// returns:
 ///   - the type of the lvalue
 ///   - the register location
@@ -1445,9 +1530,21 @@ fn genLvalExpr(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type
         .prefix_op,
         .string_literal,
         .struct_type,
+        .union_type,
+        .tuple_type,
+        .namespace,
+        .struct_init,
+        .array_init,
         => {
             try c.emitError(
                 .{ .direct_msg = "Invalid left-hand side of assignment" },
+                c.ast.nodeSpan(node),
+            );
+            return .{ .poison, 0 };
+        },
+        .member_access => {
+            try c.emitError(
+                .{ .direct_msg = "Member access lvalue not implemented yet" },
                 c.ast.nodeSpan(node),
             );
             return .{ .poison, 0 };

@@ -64,6 +64,7 @@ pub const Diagnostic = struct {
             expected: Token.Tag,
             prev: TokenIndex,
         },
+        expected_after_period: Token.Tag,
         incompatible_op_types: struct {
             lhs: Node.Index,
             lhs_type: Type.Ref,
@@ -143,6 +144,7 @@ pub const Diagnostic = struct {
             .expected_token => |d| try print(writer, "Expected {s}, got {s}\n", .{ d.expected.describe(), d.unexpected.describe() }),
             .expected_expr => |d| try print(writer, "Expected an expression, got {s}\n", .{d.describe()}),
             .expected_decl => |d| try print(writer, "Expected a declaration, got {s}\n", .{d.describe()}),
+            .expected_after_period => |d| try print(writer, "Expected an identifier, got {s}\n", .{d.describe()}),
             .expected_closing => |d| {
                 try print(writer, "Expected matching closing {s}\n", .{d.expected.describe()});
 

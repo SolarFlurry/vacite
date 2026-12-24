@@ -90,6 +90,12 @@ pub const Node = struct {
         ///    0: lvalue
         ///    1: rvalue
         assign_op,
+        /// a.ident
+        ///
+        /// main_token: `.`
+        /// data: node
+        ///    the lhs
+        member_access,
         /// { stmts; }
         ///
         /// main_token: `{`
@@ -162,14 +168,54 @@ pub const Node = struct {
         ///    node: condition
         ///    extra: For
         @"for",
-        /// { ... }
+        /// namespace { ... }
         ///
-        /// A struct type expression which contains a list of declarations
+        /// A namespace expression.
         ///
         /// main_token: `{`
         /// data: extra_range
         ///    points to the declarations
+        namespace,
+        /// { field1 = a, field2 = b }
+        ///
+        /// An array initialisation expression.
+        ///
+        /// main_token: `{`
+        /// data: extra_range
+        ///    points to a []Node.Index of the expressions
+        struct_init,
+        /// { a, b }
+        ///
+        /// An array initialisation expression.
+        ///
+        /// main_token: `{`
+        /// data: extra_range
+        ///    points to a []Node.Index of the expressions
+        array_init,
+        /// &{ field1 A, field2 B, ... }
+        ///
+        /// A struct type expression.
+        ///
+        /// main_token: `&`
+        /// data: extra_range
+        ///    points to a []Node.Index of the type expressions
         struct_type,
+        /// |{ variant1 A, variant2 B, ... }
+        ///
+        /// A union type expression.
+        ///
+        /// main_token: `|`
+        /// data: extra_range
+        ///    points to a []Node.Index of the type expressions
+        union_type,
+        /// &(A, B, ...)
+        ///
+        /// A tuple type expression.
+        ///
+        /// main_token: `&`
+        /// data: extra_range
+        ///    points to a []Node.Index of the type expressions
+        tuple_type,
     };
 
     pub const Data = union {

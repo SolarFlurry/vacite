@@ -33,6 +33,7 @@ pub const Token = struct {
         keyword_and,
         keyword_or,
         keyword_do,
+        keyword_namespace,
         l_brace,
         r_brace,
         l_paren,
@@ -56,6 +57,7 @@ pub const Token = struct {
         slash,
         slash_equal,
         comma,
+        period,
         bang,
 
         pub fn describe(tag: Tag) []const u8 {
@@ -80,6 +82,7 @@ pub const Token = struct {
                 .keyword_do => "the keyword 'do'",
                 .keyword_case => "the keyword 'case'",
                 .keyword_yield => "the keyword 'yield'",
+                .keyword_namespace => "the keyword 'namespace'",
                 .l_brace => "'{'",
                 .r_brace => "'}'",
                 .l_paren => "'('",
@@ -103,6 +106,7 @@ pub const Token = struct {
                 .slash => "'/'",
                 .slash_equal => "'/='",
                 .comma => "','",
+                .period => "'.'",
                 .bang => "'!'",
                 .invalid => "(unknown)",
             };
@@ -125,6 +129,7 @@ pub const Token = struct {
         .{ "for", .keyword_for },
         .{ "and", .keyword_and },
         .{ "or", .keyword_or },
+        .{ "namespace", .keyword_namespace },
     });
 };
 
@@ -232,6 +237,10 @@ pub fn next(self: *Self) Token {
             ',' => {
                 self.index += 1;
                 result.tag = .comma;
+            },
+            '.' => {
+                self.index += 1;
+                result.tag = .period;
             },
             '!' => {
                 self.index += 1;
@@ -412,6 +421,7 @@ test "keywords" {
         \\return continue break yield
         \\case if else do for
         \\and or
+        \\namespace
     , &.{
         .{ .keyword_let, "let" },
         .{ .keyword_var, "var" },
@@ -427,6 +437,7 @@ test "keywords" {
         .{ .keyword_for, "for" },
         .{ .keyword_and, "and" },
         .{ .keyword_or, "or" },
+        .{ .keyword_namespace, "namespace" },
     });
 }
 
