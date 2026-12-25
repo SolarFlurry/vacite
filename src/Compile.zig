@@ -132,7 +132,7 @@ pub fn reportDiags(c: *Compile, writer: *std.Io.Writer) error{ WriteFailed, OutO
     try c.diags.reportAll(c, writer);
 }
 
-pub fn expectSymbol(c: *Compile, ident: []const u8) Error!Symbol {
+pub fn expectSymbol(c: *Compile, ident: []const u8) Error!DeclSymbol {
     return try c.getSymbol(ident) orelse {
         try c.emitError(
             .{ .direct_msg = try c.diags.arena.allocator().print("No '{s}' variable or declaration found", .{
@@ -140,26 +140,37 @@ pub fn expectSymbol(c: *Compile, ident: []const u8) Error!Symbol {
             }) },
             .{ .start = 0, .end = 0 },
         );
-        return .nullVal(.none);
+        return .{
+            .symbol = .null_val,
+            .decl_node = undefined,
+        };
     };
 }
 
-pub fn getSymbol(c: *Compile, ident: []const u8) Error!?Symbol {
+pub fn getSymbol(c: *Compile, ident: []const u8) Error!?DeclSymbol {
     var root_scope: Scope.Root = .{};
     var top_scope: Scope.Container = .{
         .parent = &root_scope.base,
         .namespace = .top,
     };
 
-    return top_scope.base.getSymbol(c, ident);
+    const symbol, const maybe_decl_node = try top_scope.base.getSymbolAndDeclNode(c, ident) orelse return null;
+    if (maybe_decl_node.toOptional()) |decl_node| {
+        return .{ .symbol = symbol, .decl_node = decl_node };
+    }
+
+    return null;
 }
 
-pub fn expectSymbolType(c: *Compile, symbol: Symbol, expect_type: Type.Ref) Error!bool {
-    if (!c.typesEql(symbol.type, expect_type)) {
-        try c.emitError(.{ .expected_type = .{
-            .expected = expect_type,
-            .found = symbol.type,
-        } }, c.ast.nodeSpan(symbol.declNode()));
+pub fn expectSymbolType(c: *Compile, symbol: DeclSymbol, expect_type: Type.Ref) Error!bool {
+    if (!c.typesEql(symbol.symbol.type, expect_type)) {
+        try c.emitError(
+            .{ .expected_type = .{
+                .expected = expect_type,
+                .found = symbol.symbol.type,
+            } },
+            c.ast.nodeSpan(symbol.decl_node),
+        );
         return false;
     }
     return true;
@@ -167,23 +178,23 @@ pub fn expectSymbolType(c: *Compile, symbol: Symbol, expect_type: Type.Ref) Erro
 
 fn expectSymbolFuncPtr(
     c: *Compile,
-    symbol: Symbol,
+    symbol: DeclSymbol,
     ret_type: Type.Ref,
     param_types: []const Type.Ref,
 ) Error!?*Vm.Value.Func {
-    if (symbol.type == .poison) return null;
+    if (symbol.symbol.type == .poison) return null;
     if (!try c.expectSymbolType(symbol, try c.funcType(ret_type, param_types))) return null;
 
     // We constcast here because we need to return a mutable pointer, and we know
     // that this is safe because this function is private and will only be used
     // internally.
-    const func_ptr: *Vm.Value.Func = @ptrCast(@alignCast(@constCast(c.constants.items[symbol.value.comp_value.constant])));
+    const func_ptr: *Vm.Value.Func = @ptrCast(@alignCast(@constCast(c.constants.items[symbol.symbol.value.constant])));
     return func_ptr;
 }
 
 pub fn expectSymbolFunc(
     c: *Compile,
-    symbol: Symbol,
+    symbol: DeclSymbol,
     ret_type: Type.Ref,
     param_types: []const Type.Ref,
 ) Error!Vm.Value.Func {
@@ -193,7 +204,7 @@ pub fn expectSymbolFunc(
 
 pub fn linkFunc(
     c: *Compile,
-    symbol: Symbol,
+    symbol: DeclSymbol,
     linkeeFunc: *const fn (*Vm, *anyopaque) callconv(.c) void,
     ctx: ?*anyopaque,
     ret_type: Type.Ref,
@@ -204,7 +215,7 @@ pub fn linkFunc(
     if (func.?.* != .extern_func) {
         try c.emitError(
             .{ .direct_msg = "Function was expected to be extern" },
-            c.ast.nodeSpan(symbol.declNode()),
+            c.ast.nodeSpan(symbol.decl_node),
         );
         return;
     }
@@ -266,20 +277,8 @@ pub fn funcType(c: *Compile, ret_type: Type.Ref, params_slice: []const Type.Ref)
     } });
 }
 
-pub const CompVal = union(enum) {
-    type: Type.Ref,
-    int: i32,
-    bool: bool,
-    /// index into constants array, such as a function or string
-    constant: u32,
-
-    pub fn typeVal(ref: Type.Ref) CompVal {
-        return .{ .type = ref };
-    }
-};
-
-pub const DeclSymbol = union(enum) {
-    analysed: Symbol,
+pub const UnresolvedSymbol = union(enum) {
+    analysed: DeclSymbol,
     non_analysed: struct {
         decl_node: Node.Index,
         parent_scope: *Scope,
@@ -288,60 +287,62 @@ pub const DeclSymbol = union(enum) {
     analysing: Node.Index,
 
     /// Returns `null` if there is a circular reference
-    pub fn toSymbol(decl_symbol: DeclSymbol, c: *Compile) Error!?Symbol {
-        switch (decl_symbol) {
+    pub fn toDeclSymbol(symbol: UnresolvedSymbol, c: *Compile) Error!?DeclSymbol {
+        switch (symbol) {
             .analysed => |d| return d,
             .non_analysed => |d| return try c.genDecl(d.parent_scope, d.decl_node),
             .analysing => {
                 // TODO: make better circular reference error message
-                try c.emitError(.{ .direct_msg = "Circular reference" }, c.ast.nodeSpan(decl_symbol.analysing));
+                try c.emitError(.{ .direct_msg = "Circular reference" }, c.ast.nodeSpan(symbol.analysing));
                 return null;
             },
         }
     }
 };
 
+pub const DeclSymbol = struct {
+    symbol: Symbol,
+    decl_node: Node.Index,
+};
+
 pub const Symbol = struct {
     value: Value,
     type: Type.Ref,
     is_mutable: bool,
-    decl_node: Node.OptionalIndex,
 
     /// used when returning a symbol after an error
-    pub fn nullVal(decl_node: Node.OptionalIndex) Symbol {
-        return .{
-            .value = undefined,
-            .type = .poison,
-            .is_mutable = false,
-            .decl_node = decl_node,
-        };
-    }
+    pub const null_val: Symbol = .{
+        .value = undefined,
+        .type = .poison,
+        .is_mutable = false,
+    };
 
-    pub fn declNode(s: Symbol) Node.Index {
-        return s.decl_node.toOptional() orelse .root;
-    }
-
-    pub fn init(ref: Type.Ref, value: Value, decl_node: Node.OptionalIndex) Symbol {
+    pub fn init(ref: Type.Ref, value: Value) Symbol {
         return .{
             .is_mutable = false,
             .value = value,
             .type = ref,
-            .decl_node = decl_node,
         };
     }
 
     pub fn atomicType(ref: Type.Ref) Symbol {
-        return .init(.type, .typeVal(ref), .none);
+        return .init(.type, .typeVal(ref));
     }
 
     pub const Value = union(enum) {
-        /// allocated register
         reg: i8,
-        /// holds a compile time known value
-        comp_value: CompVal,
+        type: Type.Ref,
+        int: i32,
+        bool: bool,
+        /// index into constants array, such as a function or string
+        constant: u32,
 
         pub fn typeVal(ref: Type.Ref) Value {
-            return .{ .comp_value = .typeVal(ref) };
+            return .{ .type = ref };
+        }
+
+        pub fn isCompVal(value: Value) bool {
+            return value != .reg;
         }
     };
 };
@@ -436,7 +437,7 @@ pub const Type = union(enum(u8)) {
 };
 
 pub const Namespace = struct {
-    decls: std.StringHashMapUnmanaged(DeclSymbol),
+    decls: std.StringHashMapUnmanaged(UnresolvedSymbol),
 
     pub const Index = enum(u32) {
         top,
@@ -468,8 +469,8 @@ pub const Scope = struct {
         .{ "str", Symbol.atomicType(.str) },
         .{ "type", Symbol.atomicType(.type) },
         .{ "void", Symbol.atomicType(.void) },
-        .{ "true", Symbol.init(.bool, .{ .comp_value = .{ .bool = true } }, .none) },
-        .{ "false", Symbol.init(.bool, .{ .comp_value = .{ .bool = false } }, .none) },
+        .{ "true", Symbol.init(.bool, .{ .bool = true }) },
+        .{ "false", Symbol.init(.bool, .{ .bool = false }) },
     });
 
     /// used for local var declarations as well as
@@ -482,6 +483,7 @@ pub const Scope = struct {
         /// the identifier string
         ident: []const u8,
         symbol: Symbol,
+        decl_node: Node.OptionalIndex,
     };
 
     pub const Container = struct {
@@ -513,10 +515,15 @@ pub const Scope = struct {
     }
 
     pub fn getSymbol(base: *Scope, c: *Compile, ident: []const u8) Error!?Symbol {
+        const symbol, _ = try base.getSymbolAndDeclNode(c, ident) orelse return null;
+        return symbol;
+    }
+
+    pub fn getSymbolAndDeclNode(base: *Scope, c: *Compile, ident: []const u8) Error!?struct { Symbol, Node.OptionalIndex } {
         var maybe_scope: ?*Scope = base;
 
         if (builtins.get(ident)) |symbol| {
-            return symbol;
+            return .{ symbol, .none };
         }
 
         while (maybe_scope) |scope| : (maybe_scope = scope.parent()) {
@@ -525,14 +532,16 @@ pub const Scope = struct {
                 .local_var => {
                     const local_var = scope.cast(LocalVar);
                     if (std.mem.eql(u8, ident, local_var.ident)) {
-                        return local_var.symbol;
+                        return .{ local_var.symbol, local_var.decl_node };
                     }
                 },
                 .container => {
                     const container = scope.cast(Container);
 
-                    const decl_symbol = c.getNamespace(container.namespace).decls.get(ident) orelse continue;
-                    return try decl_symbol.toSymbol(c) orelse return .nullVal(decl_symbol.analysing.toOptional());
+                    const unresolved_symbol = c.getNamespace(container.namespace).decls.get(ident) orelse continue;
+                    const decl_symbol = try unresolved_symbol.toDeclSymbol(c) orelse return .{ .null_val, .none };
+
+                    return .{ decl_symbol.symbol, decl_symbol.decl_node.toOptional() };
                 },
             }
         }
@@ -830,7 +839,7 @@ pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Erro
     return namespace;
 }
 
-fn genDecl(c: *Compile, scope: *Scope, decl: Node.Index) Error!Symbol {
+fn genDecl(c: *Compile, scope: *Scope, decl: Node.Index) Error!DeclSymbol {
     const node = c.ast.getNode(decl);
     switch (node.kind) {
         .extern_func_decl => return c.genFuncProto(scope, c.ast.getNode(decl).data.node),
@@ -840,7 +849,7 @@ fn genDecl(c: *Compile, scope: *Scope, decl: Node.Index) Error!Symbol {
     }
 }
 
-fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbol {
+fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!DeclSymbol {
     assert(scope.kind == .container);
 
     const constant: u32 = @intCast(c.constants.items.len);
@@ -864,21 +873,22 @@ fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbol {
         _ = c.setExtra(params_start + i, param_type);
     }
 
-    const symbol: Symbol = .{
-        .is_mutable = false,
-        .value = .{ .comp_value = .{ .constant = constant } },
-        .decl_node = node.toOptional(),
-        .type = try c.addType(.{
-            .func = .{
-                .return_type = return_type,
-                .params = params,
-            },
-        }),
+    const decl_symbol: DeclSymbol = .{
+        .symbol = .{
+            .is_mutable = false,
+            .value = .{ .constant = constant },
+            .type = try c.addType(.{
+                .func = .{
+                    .return_type = return_type,
+                    .params = params,
+                },
+            }),
+        },
+        .decl_node = node,
     };
 
-    slot.value_ptr.* = .{ .analysed = symbol };
-
-    return symbol;
+    slot.value_ptr.* = .{ .analysed = decl_symbol };
+    return decl_symbol;
 }
 
 fn genExternFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
@@ -895,11 +905,11 @@ fn genExternFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node);
     assert(slot.value_ptr.* == .analysed);
 
-    slot.value_ptr.analysed.decl_node = node.toOptional();
+    slot.value_ptr.analysed.decl_node = node;
 
     const func = try c.constants_arena.allocator().create(Vm.Value.Func);
     func.* = .{ .extern_func = undefined };
-    c.constants.items[slot.value_ptr.analysed.value.comp_value.constant] = @ptrCast(func);
+    c.constants.items[slot.value_ptr.analysed.symbol.value.constant] = @ptrCast(func);
     return;
 }
 
@@ -929,7 +939,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node_and_node.@"0");
     assert(slot.value_ptr.* == .analysed);
 
-    const func_type = c.getType(slot.value_ptr.analysed.type);
+    const func_type = c.getType(slot.value_ptr.analysed.symbol.type);
     assert(func_type == .func);
 
     const params_num = func_type.func.params.len();
@@ -942,11 +952,11 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
         const local_scope = try c.scope_arena.allocator().create(Scope.LocalVar);
 
         local_scope.* = .{
+            .decl_node = node.toOptional(),
             .ident = c.ast.tokenString(tok_i),
             .parent = new_scope,
             .symbol = .{
                 .is_mutable = false,
-                .decl_node = .none,
                 .type = param_type,
                 .value = .{ .reg = param_reg },
             },
@@ -964,7 +974,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
         tok_i += 1;
     }
 
-    const constant = slot.value_ptr.analysed.value.comp_value.constant;
+    const constant = slot.value_ptr.analysed.symbol.value.constant;
     const bytecode_offset: u32 = @intCast(c.bytecode.items.len);
 
     const return_info: ReturnInfo = .{ .info = .{
@@ -1008,7 +1018,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     c.constants.items[constant] = bytecode_ptr;
 }
 
-fn genContainerVarDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbol {
+fn genContainerVarDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!DeclSymbol {
     assert(scope.kind == .container);
 
     const decl = c.ast.getNode(node);
@@ -1044,15 +1054,17 @@ fn genContainerVarDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!Symbo
         }
     }
 
-    const symbol: Symbol = .{
-        .is_mutable = false,
-        .value = .{ .comp_value = value },
-        .decl_node = node.toOptional(),
-        .type = var_type,
+    const decl_symbol: DeclSymbol = .{
+        .symbol = .{
+            .is_mutable = false,
+            .value = value,
+            .type = var_type,
+        },
+        .decl_node = node,
     };
 
-    slot.value_ptr.* = .{ .analysed = symbol };
-    return symbol;
+    slot.value_ptr.* = .{ .analysed = decl_symbol };
+    return decl_symbol;
 }
 
 fn genLocalVarDecl(c: *Compile, scope: *Scope, decl: Node.Index, return_info: *const ReturnInfo) Error!*Scope {
@@ -1085,12 +1097,12 @@ fn genLocalVarDecl(c: *Compile, scope: *Scope, decl: Node.Index, return_info: *c
 
     return c.addScope(Scope.LocalVar, .{
         .parent = scope,
+        .decl_node = decl.toOptional(),
         .ident = c.ast.tokenString(node.main_token + 1),
         .symbol = .{
             .is_mutable = c.ast.tokenTag(node.main_token) == .keyword_var,
             .type = var_type,
             .value = .{ .reg = var_reg },
-            .decl_node = decl.toOptional(),
         },
     });
 }
@@ -1153,7 +1165,7 @@ fn genTypeExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!Type.Ref {
 /// Generates a value as a compile time known value and errors if it cannot be
 /// known easily.
 /// This function also applies to types as values.
-fn genCompExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!struct { Type.Ref, CompVal } {
+fn genCompExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!struct { Type.Ref, Symbol.Value } {
     const expr_type, const maybe_val = try c.genMaybeCompExpr(scope, &.return_not_expected, expr);
     if (maybe_val) |val| {
         return .{ expr_type, val };
@@ -1168,8 +1180,10 @@ fn genCompExpr(c: *Compile, scope: *Scope, expr: Node.Index) Error!struct { Type
     return .{ .poison, undefined };
 }
 
-fn emitCompVal(c: *Compile, val: CompVal, node: Node.Index) Error!void {
+fn emitCompVal(c: *Compile, val: Symbol.Value, node: Node.Index) Error!void {
     switch (val) {
+        // A register cannot be a compile-time value
+        .reg => unreachable,
         .constant => |constant| {
             try c.emitOpWithWidth(.width32, .load_constant);
             try c.emitVal(constant);
@@ -1206,7 +1220,7 @@ fn genMaybeCompExpr(
     scope: *Scope,
     return_info: *const ReturnInfo,
     expr: Node.Index,
-) Error!struct { Type.Ref, ?CompVal } {
+) Error!struct { Type.Ref, ?Symbol.Value } {
     const node = c.ast.getNode(expr);
     return switch (node.kind) {
         .struct_init,
@@ -1292,7 +1306,7 @@ fn genBinOp(
     scope: *Scope,
     node: Node,
     return_info: *const ReturnInfo,
-) Error!struct { Type.Ref, ?CompVal } {
+) Error!struct { Type.Ref, ?Symbol.Value } {
     const start_regs = c.allocated_regs;
     defer c.allocated_regs = start_regs;
     const token = c.ast.tokenTag(node.main_token);
@@ -1383,7 +1397,7 @@ fn genUnOp(
     scope: *Scope,
     return_info: *const ReturnInfo,
     node: Node.Index,
-) Error!struct { Type.Ref, ?CompVal } {
+) Error!struct { Type.Ref, ?Symbol.Value } {
     const un_op = c.ast.getNode(node);
 
     const operand_type = try c.genExpr(scope, return_info, un_op.data.node);
@@ -1418,7 +1432,7 @@ fn genMemberAccess(
     scope: *Scope,
     return_info: *const ReturnInfo,
     node: Node.Index,
-) Error!struct { Type.Ref, ?CompVal } {
+) Error!struct { Type.Ref, ?Symbol.Value } {
     const member_access = c.ast.getNode(node);
     const lhs_type, const maybe_lhs_val = try c.genMaybeCompExpr(scope, return_info, member_access.data.node);
 
@@ -1446,13 +1460,13 @@ fn genMemberAccess(
         try c.emitError(.{ .direct_msg = "Type <placeholder> has no member named <member name>" }, c.ast.nodeSpan(node));
         return .{ .poison, null };
     };
-    const member_symbol = try member.toSymbol(c) orelse return .{ .poison, null };
-    assert(member_symbol.value == .comp_value);
+    const member_symbol = try member.toDeclSymbol(c) orelse return .{ .poison, null };
+    assert(member_symbol.symbol.value.isCompVal());
 
-    return .{ member_symbol.type, member_symbol.value.comp_value };
+    return .{ member_symbol.symbol.type, member_symbol.symbol.value };
 }
 
-fn genVariable(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type.Ref, ?CompVal } {
+fn genVariable(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type.Ref, ?Symbol.Value } {
     const variable = c.ast.getNode(node);
 
     const token = c.ast.tokens.get(variable.main_token);
@@ -1471,12 +1485,12 @@ fn genVariable(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type
             try c.emitOp(.load_from_reg);
             try c.emitVal(reg);
         },
-        .comp_value => |val| return .{ symbol.type, val },
+        else => |value| return .{ symbol.type, value },
     }
     return .{ symbol.type, null };
 }
 
-fn genStringLiteral(c: *Compile, node: Node.Index) Error!struct { Type.Ref, ?CompVal } {
+fn genStringLiteral(c: *Compile, node: Node.Index) Error!struct { Type.Ref, ?Symbol.Value } {
     const string = c.ast.getNode(node);
 
     const token_string = c.ast.tokenString(string.main_token);
@@ -1552,7 +1566,7 @@ fn genLvalExpr(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type
 
         .identifier => {
             const ident = c.ast.tokenString(lvalue.main_token);
-            const symbol = try scope.getSymbol(c, ident) orelse {
+            const symbol, const decl_node = try scope.getSymbolAndDeclNode(c, ident) orelse {
                 try c.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
                     c.ast.nodeSpan(node),
@@ -1563,7 +1577,7 @@ fn genLvalExpr(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type
             if (!symbol.is_mutable) {
                 try c.emitError(.{ .assign_to_constant = .{
                     .variable_token = lvalue.main_token,
-                    .decl_node = symbol.decl_node,
+                    .decl_node = decl_node,
                 } }, c.ast.nodeSpan(node));
                 return .{ .poison, 0 };
             }
@@ -1726,7 +1740,7 @@ fn genIfSimple(
     scope: *Scope,
     return_info: *const ReturnInfo,
     node: Node.Index,
-) Error!struct { Type.Ref, ?CompVal } {
+) Error!struct { Type.Ref, ?Symbol.Value } {
     const if_expr = c.ast.getNode(node);
     const cond_type, const maybe_cond_val = try c.genMaybeCompExpr(scope, return_info, if_expr.data.node_and_node.@"0");
 

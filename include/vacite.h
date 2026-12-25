@@ -11,12 +11,12 @@
 
 // Used for the compilation pipeline of a Vacite program.
 typedef struct vac_Compile {
-    alignas(8) uint8_t raw[432];
+    alignas(8) uint8_t raw[456];
 } vac_Compile;
 
 // Stores the data of a declared symbol.
 typedef struct vac_Symbol {
-    alignas(4) uint8_t raw[24];
+    alignas(4) uint8_t raw[20];
 } vac_Symbol;
 
 // The bytecode virtual machine.
@@ -81,7 +81,7 @@ vac_Error vac_parse(vac_Compile *c, vac_ZString source);
 
 // Returns a `vac_Symbol` with the `out` parameter, emitting an error if the symbol
 // does not exist.
-void vac_expect_symbol(vac_Compile *c, vac_String symbol, vac_Symbol *out);
+void vac_expect_symbol(vac_Compile *c, vac_String name, vac_Symbol *out);
 
 // Expects a symbol to be a function of type `(params) -> ret_type`, emitting an
 // error if it is not, returning a `vac_Func`.

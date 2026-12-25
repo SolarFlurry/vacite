@@ -26,7 +26,7 @@ fn ToCType(comptime T: type) type {
 /// Used for the compilation pipeline of a Vacite program.
 pub const Compile = ToCType(vacite.Compile);
 /// Stores the data of a declared symbol.
-pub const Symbol = ToCType(vacite.Compile.Symbol);
+pub const Symbol = ToCType(vacite.Compile.DeclSymbol);
 /// The bytecode virtual machine.
 pub const Vm = ToCType(vacite.Vm);
 /// A runtime value in a `vac_Vm`.
@@ -121,8 +121,11 @@ pub export fn vac_parse(c: *Compile, source: ZString) Error {
 
 /// Returns a `vac_Symbol` with the `out` parameter, emitting an error if the symbol
 /// does not exist.
-pub export fn vac_expect_symbol(c: *Compile, symbol: String, out: *Symbol) void {
-    out.asPtr().* = c.asPtr().expectSymbol(symbol.toSlice()) catch .nullVal(.none);
+pub export fn vac_expect_symbol(c: *Compile, name: String, out: *Symbol) void {
+    out.asPtr().* = c.asPtr().expectSymbol(name.toSlice()) catch .{
+        .symbol = .null_val,
+        .decl_node = undefined,
+    };
 }
 
 /// Expects a symbol to be a function of type `(params) -> ret_type`, emitting an
