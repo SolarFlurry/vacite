@@ -31,8 +31,6 @@ pub const Symbol = ToCType(vacite.Compile.DeclSymbol);
 pub const Vm = ToCType(vacite.Vm);
 /// A runtime value in a `vac_Vm`.
 pub const Value = ToCType(vacite.Vm.Value);
-/// A function a function contained in `vac_Vm`.
-pub const Func = ToCType(vacite.Vm.Value.Func);
 
 /// A string storing its length and is not guaranteed to be null terminated.
 pub const String = extern struct {
@@ -129,21 +127,22 @@ pub export fn vac_expect_symbol(c: *Compile, name: String, out: *Symbol) void {
 }
 
 /// Expects a symbol to be a function of type `(params) -> ret_type`, emitting an
-/// error if it is not, returning a `vac_Func`.
+/// error if it is not. Retruns `true` if the symbol is the specified function type,
+/// else `false`.
 pub export fn vac_expect_func(
     c: *Compile,
     symbol: Symbol,
     ret_type: Type,
     num_of_params: u32,
     params: [*]const Type,
-) Func {
-    return .from(c.asPtr().expectSymbolFunc(
+) bool {
+    return c.asPtr().expectSymbolFunc(
         symbol.to(),
         @fromBackingInt(@backingInt(ret_type)),
         @ptrCast(params[0..num_of_params]),
     ) catch |err| switch (err) {
         error.OutOfMemory => std.process.exit(1),
-    });
+    };
 }
 
 /// Links a function symbol to a C function, emitting an error if it is not a function
@@ -205,9 +204,10 @@ pub export fn vac_vm_read_str(vm: *Vm, value: Value) String {
     return .fromSlice(vm.asPtr().readString(value.to()));
 }
 
-/// Runs a `vac_Vm`, given an entry function `start_fn`.
-pub export fn vac_vm_run(vm: *Vm, start_fn: Func) void {
-    vm.asPtr().run(start_fn.to()) catch std.process.exit(1);
+/// Runs a `vac_Vm`, given a `vac_Symbol` that is assumed to be a function. Use
+/// `vac_expect_func` to assert that it is a function.
+pub export fn vac_vm_run(vm: *Vm, start_func: Symbol) void {
+    vm.asPtr().run(start_func.to().symbol) catch std.process.exit(1);
 }
 
 /// Deinitialises a `vac_Vm` instance.

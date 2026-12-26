@@ -27,7 +27,7 @@ scope_arena: Arena,
 /// The allocator used to store constant Bytecode and strings
 constants_arena: Arena,
 /// The array of pointers to constants allocated in `constants_arena`
-constants: std.ArrayList(*const anyopaque),
+constants: std.ArrayList(?*const anyopaque),
 /// The in progress bytecode emitted
 bytecode: std.ArrayList(u8),
 /// The types constructed during the analysis phase.
@@ -36,15 +36,18 @@ types: std.MultiArrayList(Type),
 types_extra: std.ArrayList(u32),
 /// An array of all the namespaces generated during this phase
 namespaces: std.ArrayList(Namespace),
+/// Functions to generate bytecode for.
+queued_functions: std.MultiArrayList(struct {
+    symbol: *DeclSymbol,
+    scope: *Scope,
+}),
 allocated_regs: u7,
 stack_size: u7,
 should_print_bytecode: bool,
 last_emitted: struct {
     instr: Opcode.Instr,
-    idx: u32,
 } = .{
     .instr = .call,
-    .idx = 0,
 },
 
 pub fn init(
@@ -78,6 +81,7 @@ pub fn initInPlace(
         .types_extra = .empty,
         .namespaces = .empty,
         .constants = .empty,
+        .queued_functions = .empty,
         .should_print_bytecode = should_print_bytecode,
     };
 }
@@ -88,6 +92,7 @@ pub fn deinit(c: *Compile) void {
     c.constants.deinit(c.gpa);
     c.types_extra.deinit(c.gpa);
     c.diags.deinit(c.gpa);
+    c.queued_functions.deinit(c.gpa);
 
     c.ast.deinit(c.gpa);
 
@@ -106,12 +111,40 @@ pub fn parse(compile: *Compile, source: [:0]const u8) (Parser.Error || Error)!vo
 /// Must be called after `parse`. It is recommended to call `deinit` right after
 /// this as `compile` is not used in `Vm`
 pub fn toBytecode(c: *Compile) error{ SemaError, OutOfMemory }!Vm {
+    // The queued functions could be appended to while we are iterating it, so we must
+    // check on every iteration instead of getting the amount to iterate at the start.
+    var i: u32 = 0;
+    while (true) : (i += 1) {
+        if (i >= c.queued_functions.len) break;
+
+        const decl_symbol = c.queued_functions.items(.symbol)[i];
+        const node = decl_symbol.decl_node;
+        const node_data = c.ast.getNode(node);
+
+        if (node_data.kind == .extern_func_decl) {
+            const constant = c.constants.items[decl_symbol.symbol.value.constant];
+            if (constant == null) {
+                try c.emitError(
+                    .{ .unlinked_extern_func = decl_symbol.decl_node },
+                    c.ast.nodeSpan(decl_symbol.decl_node),
+                );
+            }
+            continue;
+        }
+
+        assert(node_data.kind == .func_decl);
+        try c.genFuncBody(c.queued_functions.items(.scope)[i], decl_symbol.*);
+    }
+
+    // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
+    _ = try c.bytecode.addManyAsSlice(c.gpa, 8);
+
     const gpa = c.gpa;
     if (c.diags.errors.len > 0) return error.SemaError;
 
     const vm: Vm = .{
         .arena = c.constants_arena,
-        .constants = try c.constants.toOwnedSlice(gpa),
+        .constants = @ptrCast(try c.constants.toOwnedSlice(gpa)),
         .gpa = gpa,
         .stack = .empty,
         .instrs = try c.bytecode.toOwnedSlice(gpa),
@@ -176,30 +209,16 @@ pub fn expectSymbolType(c: *Compile, symbol: DeclSymbol, expect_type: Type.Ref) 
     return true;
 }
 
-fn expectSymbolFuncPtr(
-    c: *Compile,
-    symbol: DeclSymbol,
-    ret_type: Type.Ref,
-    param_types: []const Type.Ref,
-) Error!?*Vm.Value.Func {
-    if (symbol.symbol.type == .poison) return null;
-    if (!try c.expectSymbolType(symbol, try c.funcType(ret_type, param_types))) return null;
-
-    // We constcast here because we need to return a mutable pointer, and we know
-    // that this is safe because this function is private and will only be used
-    // internally.
-    const func_ptr: *Vm.Value.Func = @ptrCast(@alignCast(@constCast(c.constants.items[symbol.symbol.value.constant])));
-    return func_ptr;
-}
-
 pub fn expectSymbolFunc(
     c: *Compile,
     symbol: DeclSymbol,
     ret_type: Type.Ref,
     param_types: []const Type.Ref,
-) Error!Vm.Value.Func {
-    const func_ptr = try c.expectSymbolFuncPtr(symbol, ret_type, param_types) orelse return undefined;
-    return func_ptr.*;
+) Error!bool {
+    if (symbol.symbol.type == .poison) return true;
+    if (!try c.expectSymbolType(symbol, try c.funcType(ret_type, param_types))) return false;
+
+    return true;
 }
 
 pub fn linkFunc(
@@ -210,9 +229,9 @@ pub fn linkFunc(
     ret_type: Type.Ref,
     param_types: []const Type.Ref,
 ) Error!void {
-    const func = try c.expectSymbolFuncPtr(symbol, ret_type, param_types);
-    if (c.diags.errors.len > 0 or func == null) return;
-    if (func.?.* != .extern_func) {
+    if (symbol.symbol.type == .poison) return;
+    if (!try c.expectSymbolFunc(symbol, ret_type, param_types)) return;
+    if (c.ast.getNode(symbol.decl_node).kind != .extern_func_decl) {
         try c.emitError(
             .{ .direct_msg = "Function was expected to be extern" },
             c.ast.nodeSpan(symbol.decl_node),
@@ -220,10 +239,13 @@ pub fn linkFunc(
         return;
     }
 
-    func.?.extern_func = .{
+    const func = try c.constants_arena.allocator().create(Vm.Value.Func);
+    func.* = .{ .extern_func = .{
         .c_func = linkeeFunc,
         .ctx = ctx orelse undefined,
-    };
+    } };
+
+    c.constants.items[symbol.symbol.value.constant] = func;
 }
 
 pub fn emitError(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
@@ -676,7 +698,6 @@ fn addScope(c: *Compile, comptime T: type, scope: T) Allocator.Error!*Scope {
 fn emitOpWithWidth(c: *Compile, width: Opcode, op: Opcode.Instr) Error!void {
     c.last_emitted = .{
         .instr = op,
-        .idx = @intCast(c.bytecode.items.len),
     };
     try c.bytecode.append(c.gpa, @backingInt(width));
     try c.emitOp(op);
@@ -685,7 +706,6 @@ fn emitOpWithWidth(c: *Compile, width: Opcode, op: Opcode.Instr) Error!void {
 fn emitOp(c: *Compile, op: Opcode.Instr) Error!void {
     c.last_emitted = .{
         .instr = op,
-        .idx = @intCast(c.bytecode.items.len),
     };
     try c.bytecode.append(c.gpa, @backingInt(op));
 }
@@ -776,16 +796,15 @@ fn createBytecode(c: *Compile, offset: usize, stack_size: usize) Error!u32 {
 pub fn genBytecode(c: *Compile) Error!void {
     const root_node = c.ast.getNode(.root);
 
-    var root_scope: Scope.Root = .{};
+    const root_scope = try c.scope_arena.allocator().create(Scope.Root);
+    root_scope.* = .{};
 
     const namespace = try c.genContainerDecls(&root_scope.base, root_node.data.extra_range);
     // the root namespace should be the first one added
     assert(namespace == .top);
-
-    // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
-    _ = try c.bytecode.addManyAsSlice(c.gpa, 8);
 }
 
+/// The `scope` parameter must outlive the caller; ie it must be heap allocated.
 pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Error!Namespace.Index {
     const namespace = try c.addNamespace(.{
         .decls = .empty,
@@ -794,7 +813,8 @@ pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Erro
     const decls_map = &c.getNamespace(namespace).decls;
     try decls_map.ensureTotalCapacity(c.gpa, decls.len());
 
-    var container_scope: Scope.Container = .{
+    const container_scope = try c.scope_arena.allocator().create(Scope.Container);
+    container_scope.* = .{
         .parent = scope,
         .namespace = namespace,
     };
@@ -829,33 +849,26 @@ pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Erro
         } };
     }
 
-    for (c.ast.extraDataSlice(decls, Node.Index)) |decl_node| {
-        const decl = c.ast.getNode(decl_node);
-        if (decl.kind == .func_decl or decl.kind == .extern_func_decl) {
-            try c.genFuncBody(&container_scope.base, decl_node);
-        }
-    }
-
     return namespace;
 }
 
 fn genDecl(c: *Compile, scope: *Scope, decl: Node.Index) Error!DeclSymbol {
     const node = c.ast.getNode(decl);
     switch (node.kind) {
-        .extern_func_decl => return c.genFuncProto(scope, c.ast.getNode(decl).data.node),
-        .func_decl => return c.genFuncProto(scope, c.ast.getNode(decl).data.node_and_node.@"0"),
+        .extern_func_decl, .func_decl => return c.genFuncDecl(scope, decl),
         .var_decl => return c.genContainerVarDecl(scope, decl),
         else => unreachable,
     }
 }
 
-fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!DeclSymbol {
+fn genFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!DeclSymbol {
     assert(scope.kind == .container);
 
     const constant: u32 = @intCast(c.constants.items.len);
-    _ = try c.constants.addOne(c.gpa);
+    try c.constants.append(c.gpa, null);
 
-    const proto = c.ast.getNode(node);
+    const decl = c.ast.getNode(node);
+    const proto = c.ast.getNode(if (decl.kind == .extern_func_decl) decl.data.node else decl.data.node_and_node.@"0");
 
     const container = scope.cast(Scope.Container);
     const slot = c.getNamespace(container.namespace)
@@ -888,12 +901,18 @@ fn genFuncProto(c: *Compile, scope: *Scope, node: Node.Index) Error!DeclSymbol {
     };
 
     slot.value_ptr.* = .{ .analysed = decl_symbol };
+
+    try c.queued_functions.append(c.gpa, .{
+        .symbol = &slot.value_ptr.analysed,
+        .scope = scope,
+    });
+
     return decl_symbol;
 }
 
-fn genExternFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
+fn genExternFuncDecl(c: *Compile, scope: *Scope, symbol: DeclSymbol) Error!void {
     assert(scope.kind == .container);
-    const decl = c.ast.getNode(node);
+    const decl = c.ast.getNode(symbol.decl_node);
     assert(decl.kind == .extern_func_decl);
 
     const container = scope.cast(Scope.Container);
@@ -905,7 +924,7 @@ fn genExternFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node);
     assert(slot.value_ptr.* == .analysed);
 
-    slot.value_ptr.analysed.decl_node = node;
+    slot.value_ptr.analysed.decl_node = symbol.decl_node;
 
     const func = try c.constants_arena.allocator().create(Vm.Value.Func);
     func.* = .{ .extern_func = undefined };
@@ -913,33 +932,20 @@ fn genExternFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     return;
 }
 
-fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
+fn genFuncBody(c: *Compile, scope: *Scope, symbol: DeclSymbol) Error!void {
     // TODO: lazy function bytecode generation and analysis. its causing namespace bugs.
     assert(scope.kind == .container);
 
     const stack_size_before = c.stack_size;
     defer c.stack_size = stack_size_before;
 
-    const decl = c.ast.getNode(node);
-
-    if (decl.kind == .extern_func_decl) {
-        try c.genExternFuncDecl(scope, node);
-        return;
-    }
+    const decl = c.ast.getNode(symbol.decl_node);
     assert(decl.kind == .func_decl);
 
-    const container = scope.cast(Scope.Container);
     const ident = c.ast.tokenString(decl.main_token + 1);
-    const slot = c.getNamespace(container.namespace)
-        .decls
-        .getOrPutAssumeCapacity(ident);
-
     const func_proto = c.ast.getNode(decl.data.node_and_node.@"0");
 
-    if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node_and_node.@"0");
-    assert(slot.value_ptr.* == .analysed);
-
-    const func_type = c.getType(slot.value_ptr.analysed.symbol.type);
+    const func_type = c.getType(symbol.symbol.type);
     assert(func_type == .func);
 
     const params_num = func_type.func.params.len();
@@ -952,7 +958,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
         const local_scope = try c.scope_arena.allocator().create(Scope.LocalVar);
 
         local_scope.* = .{
-            .decl_node = node.toOptional(),
+            .decl_node = symbol.decl_node.toOptional(),
             .ident = c.ast.tokenString(tok_i),
             .parent = new_scope,
             .symbol = .{
@@ -974,7 +980,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
         tok_i += 1;
     }
 
-    const constant = slot.value_ptr.analysed.symbol.value.constant;
+    const constant = symbol.symbol.value.constant;
     const bytecode_offset: u32 = @intCast(c.bytecode.items.len);
 
     const return_info: ReturnInfo = .{ .info = .{
@@ -992,7 +998,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
                     .return_type = func_type.func.return_type,
                     .return_type_node = func_proto.data.node_and_extra.node,
                 } },
-                c.ast.nodeSpan(node),
+                c.ast.nodeSpan(symbol.decl_node),
             );
         }
     }
@@ -1000,7 +1006,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, node: Node.Index) Error!void {
     if (c.last_emitted.instr != .func_return) try c.emitOp(.func_return);
 
     if (c.should_print_bytecode) {
-        std.debug.print("func \"{s}\":\n", .{ident});
+        std.debug.print("func \"{s}\" ({d} regs):\n", .{ ident, c.stack_size - stack_size_before });
         debug.debugBytecode(
             c.bytecode.items,
             bytecode_offset,

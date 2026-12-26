@@ -11,7 +11,7 @@
 
 // Used for the compilation pipeline of a Vacite program.
 typedef struct vac_Compile {
-    alignas(8) uint8_t raw[456];
+    alignas(8) uint8_t raw[448];
 } vac_Compile;
 
 // Stores the data of a declared symbol.
@@ -28,11 +28,6 @@ typedef struct vac_Vm {
 typedef struct vac_Value {
     alignas(8) uint8_t raw[8];
 } vac_Value;
-
-// A function a function contained in `vac_Vm`.
-typedef struct vac_Func {
-    alignas(8) uint8_t raw[24];
-} vac_Func;
 
 // A string storing its length and is not guaranteed to be null terminated.
 typedef struct vac_String {
@@ -84,8 +79,9 @@ vac_Error vac_parse(vac_Compile *c, vac_ZString source);
 void vac_expect_symbol(vac_Compile *c, vac_String name, vac_Symbol *out);
 
 // Expects a symbol to be a function of type `(params) -> ret_type`, emitting an
-// error if it is not, returning a `vac_Func`.
-vac_Func vac_expect_func(vac_Compile *c, vac_Symbol symbol, vac_Type ret_type, uint32_t num_of_params, vac_Type const *params);
+// error if it is not. Retruns `true` if the symbol is the specified function type,
+// else `false`.
+bool vac_expect_func(vac_Compile *c, vac_Symbol symbol, vac_Type ret_type, uint32_t num_of_params, vac_Type const *params);
 
 // Links a function symbol to a C function, emitting an error if it is not a function
 // like the `vac_expect_func` function.
@@ -113,8 +109,9 @@ vac_Value vac_vm_get_param(vac_Vm *vm, int32_t param_idx, int32_t params_count);
 // Returns a `vac_String`, assuming `value` is a string.
 vac_String vac_vm_read_str(vac_Vm *vm, vac_Value value);
 
-// Runs a `vac_Vm`, given an entry function `start_fn`.
-void vac_vm_run(vac_Vm *vm, vac_Func start_fn);
+// Runs a `vac_Vm`, given a `vac_Symbol` that is assumed to be a function. Use
+// `vac_expect_func` to assert that it is a function.
+void vac_vm_run(vac_Vm *vm, vac_Symbol start_func);
 
 // Deinitialises a `vac_Vm` instance.
 void vac_vm_deinit(vac_Vm *vm);

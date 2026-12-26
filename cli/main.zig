@@ -151,7 +151,7 @@ fn run(
 
     _ = try file.readPositionalAll(io, file_contents, 0);
 
-    var vm, const start_fn = blk: {
+    var vm, const main_func = blk: {
         var compile: Compile = .init(gpa, debug_flags.bytecode);
         defer compile.deinit();
         defer compile.reportDiags(writer) catch {};
@@ -169,20 +169,19 @@ fn run(
         }
 
         const main_func = try compile.expectSymbol("main");
-        const start_fn = try compile.expectSymbolFunc(main_func, .void, &.{});
+        _ = try compile.expectSymbolFunc(main_func, .void, &.{});
 
         const vm = compile.toBytecode() catch |err| {
             if (err != error.SemaError) return err;
             return 1;
         };
 
-        break :blk .{ vm, start_fn };
+        break :blk .{ vm, main_func };
     };
     try writer.flush();
 
     defer vm.deinit();
-
-    try vm.run(start_fn);
+    try vm.run(main_func.symbol);
 
     return 0;
 }

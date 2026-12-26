@@ -2,6 +2,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 
+const Compile = @import("Compile.zig");
+
 const Vm = @This();
 stack: std.ArrayList(usize),
 constants: []const *const anyopaque,
@@ -201,9 +203,8 @@ fn readBytes(s: *Vm, comptime T: type, width: u8) T {
 
     const type_info = @typeInfo(T);
     assert(type_info == .int);
-    const is_signed = (type_info.int.signedness == .signed);
 
-    if (is_signed) {
+    if (comptime type_info.int.signedness == .signed) {
         // double shift to sign extend
         const shifted = @as(i64, @bitCast(raw << shift)) >> shift;
         return @intCast(shifted);
@@ -214,13 +215,15 @@ fn readBytes(s: *Vm, comptime T: type, width: u8) T {
     }
 }
 
-pub fn run(s: *Vm, start_fn: Value.Func) std.mem.Allocator.Error!void {
+/// Assumes that `start_fn` is a function. Assert that with `Compile.expectSymbolFunc`.
+pub fn run(s: *Vm, start_func: Compile.Symbol) std.mem.Allocator.Error!void {
     var buf: [256]u8 = undefined;
     var stderr = std.debug.lockStderr(&buf);
     defer std.debug.unlockStderr();
     const writer = &stderr.file_writer.interface;
 
-    try s.pushStackFrame(start_fn, 0);
+    const start_func_ptr: *const Value.Func = @ptrCast(@alignCast(s.constants[start_func.value.constant]));
+    try s.pushStackFrame(start_func_ptr.*, 0);
 
     while (true) {
         const start_pc = s.pc;

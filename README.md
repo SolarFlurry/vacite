@@ -84,15 +84,16 @@ int main() {
     }
     vac_Symbol main_sym;
     vac_expect_symbol(&c, vac_STR("main"), &main_sym);
-    vac_Func main_func = vac_expect_func(&c, main_sym, vac_Type_VOID, 0, NULL);
+    vac_expect_func(&c, main_sym, vac_Type_VOID, 0, NULL);
 
     // Compile to bytecode
     vac_Vm vm;
     if (vac_to_bytecode(&c, &vm) != vac_OK) goto fail;
+    vac_print_diags(&c);
     vac_deinit(&c);
 
     // Execute the bytecode
-    vac_vm_run(&vm, main_func);
+    vac_vm_run(&vm, main_sym);
     vac_vm_deinit(&vm);
     return 0;
 

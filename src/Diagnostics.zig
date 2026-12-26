@@ -114,6 +114,7 @@ pub const Diagnostic = struct {
             variable_token: TokenIndex,
             decl_node: Node.OptionalIndex,
         },
+        unlinked_extern_func: Node.Index,
     };
 
     pub fn write(
@@ -313,6 +314,14 @@ pub const Diagnostic = struct {
                         .span = ast.nodeSpan(decl_node),
                     });
                 }
+            },
+            .unlinked_extern_func => {
+                try print(writer, "An extern func is unlinked\n", .{});
+
+                labels.appendAssumeCapacity(.{
+                    .message = "Function declared here",
+                    .span = s.span,
+                });
             },
         }
 
