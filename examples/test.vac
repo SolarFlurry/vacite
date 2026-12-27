@@ -7,7 +7,7 @@ func run() int {
 }
 
 func main() void {
-    if false {
+    if 1 > 3 {
         var foo = true;
         for foo {}
     }

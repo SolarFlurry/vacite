@@ -50,255 +50,6 @@ last_emitted: struct {
     .instr = .call,
 },
 
-pub fn init(
-    gpa: Allocator,
-    should_print_bytecode: bool,
-) Compile {
-    var result: Compile = undefined;
-    initInPlace(gpa, should_print_bytecode, &result);
-
-    return result;
-}
-
-pub fn initInPlace(
-    gpa: Allocator,
-    should_print_bytecode: bool,
-    out: *Compile,
-) void {
-    const scope_arena: Arena = .init(std.heap.page_allocator);
-    const constants_arena: Arena = .init(std.heap.page_allocator);
-
-    out.* = .{
-        .ast = .init,
-        .gpa = gpa,
-        .diags = .init(),
-        .scope_arena = scope_arena,
-        .constants_arena = constants_arena,
-        .stack_size = 0,
-        .allocated_regs = 0,
-        .bytecode = .empty,
-        .types = .empty,
-        .types_extra = .empty,
-        .namespaces = .empty,
-        .constants = .empty,
-        .queued_functions = .empty,
-        .should_print_bytecode = should_print_bytecode,
-    };
-}
-
-pub fn deinit(c: *Compile) void {
-    c.types.deinit(c.gpa);
-    c.bytecode.deinit(c.gpa);
-    c.constants.deinit(c.gpa);
-    c.types_extra.deinit(c.gpa);
-    c.diags.deinit(c.gpa);
-    c.queued_functions.deinit(c.gpa);
-
-    c.ast.deinit(c.gpa);
-
-    for (c.namespaces.items) |*namespace| {
-        namespace.decls.deinit(c.gpa);
-    }
-    c.namespaces.deinit(c.gpa);
-}
-
-pub fn parse(compile: *Compile, source: [:0]const u8) (Parser.Error || Error)!void {
-    compile.ast.source = source;
-    compile.ast = try .parse(compile.gpa, source, &compile.diags);
-    try compile.genBytecode();
-}
-
-/// Must be called after `parse`. It is recommended to call `deinit` right after
-/// this as `compile` is not used in `Vm`
-pub fn toBytecode(c: *Compile) error{ SemaError, OutOfMemory }!Vm {
-    // The queued functions could be appended to while we are iterating it, so we must
-    // check on every iteration instead of getting the amount to iterate at the start.
-    var i: u32 = 0;
-    while (true) : (i += 1) {
-        if (i >= c.queued_functions.len) break;
-
-        const decl_symbol = c.queued_functions.items(.symbol)[i];
-        const node = decl_symbol.decl_node;
-        const node_data = c.ast.getNode(node);
-
-        if (node_data.kind == .extern_func_decl) {
-            const constant = c.constants.items[decl_symbol.symbol.value.constant];
-            if (constant == null) {
-                try c.emitError(
-                    .{ .unlinked_extern_func = decl_symbol.decl_node },
-                    c.ast.nodeSpan(decl_symbol.decl_node),
-                );
-            }
-            continue;
-        }
-
-        assert(node_data.kind == .func_decl);
-        try c.genFuncBody(c.queued_functions.items(.scope)[i], decl_symbol.*);
-    }
-
-    // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
-    _ = try c.bytecode.addManyAsSlice(c.gpa, 8);
-
-    const gpa = c.gpa;
-    if (c.diags.errors.len > 0) return error.SemaError;
-
-    const vm: Vm = .{
-        .arena = c.constants_arena,
-        .constants = @ptrCast(try c.constants.toOwnedSlice(gpa)),
-        .gpa = gpa,
-        .stack = .empty,
-        .instrs = try c.bytecode.toOwnedSlice(gpa),
-        .fp = 0,
-        .pc = 0,
-        .acc = undefined,
-    };
-
-    errdefer {
-        gpa.free(vm.constants);
-        gpa.free(vm.instrs);
-    }
-
-    return vm;
-}
-
-pub fn reportDiags(c: *Compile, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!void {
-    try c.diags.reportAll(c, writer);
-}
-
-pub fn expectSymbol(c: *Compile, ident: []const u8) Error!DeclSymbol {
-    return try c.getSymbol(ident) orelse {
-        try c.emitError(
-            .{ .direct_msg = try c.diags.arena.allocator().print("No '{s}' variable or declaration found", .{
-                ident,
-            }) },
-            .{ .start = 0, .end = 0 },
-        );
-        return .{
-            .symbol = .null_val,
-            .decl_node = undefined,
-        };
-    };
-}
-
-pub fn getSymbol(c: *Compile, ident: []const u8) Error!?DeclSymbol {
-    var root_scope: Scope.Root = .{};
-    var top_scope: Scope.Container = .{
-        .parent = &root_scope.base,
-        .namespace = .top,
-    };
-
-    const symbol, const maybe_decl_node = try top_scope.base.getSymbolAndDeclNode(c, ident) orelse return null;
-    if (maybe_decl_node.toOptional()) |decl_node| {
-        return .{ .symbol = symbol, .decl_node = decl_node };
-    }
-
-    return null;
-}
-
-pub fn expectSymbolType(c: *Compile, symbol: DeclSymbol, expect_type: Type.Ref) Error!bool {
-    if (!c.typesEql(symbol.symbol.type, expect_type)) {
-        try c.emitError(
-            .{ .expected_type = .{
-                .expected = expect_type,
-                .found = symbol.symbol.type,
-            } },
-            c.ast.nodeSpan(symbol.decl_node),
-        );
-        return false;
-    }
-    return true;
-}
-
-pub fn expectSymbolFunc(
-    c: *Compile,
-    symbol: DeclSymbol,
-    ret_type: Type.Ref,
-    param_types: []const Type.Ref,
-) Error!bool {
-    if (symbol.symbol.type == .poison) return true;
-    if (!try c.expectSymbolType(symbol, try c.funcType(ret_type, param_types))) return false;
-
-    return true;
-}
-
-pub fn linkFunc(
-    c: *Compile,
-    symbol: DeclSymbol,
-    linkeeFunc: *const fn (*Vm, *anyopaque) callconv(.c) void,
-    ctx: ?*anyopaque,
-    ret_type: Type.Ref,
-    param_types: []const Type.Ref,
-) Error!void {
-    if (symbol.symbol.type == .poison) return;
-    if (!try c.expectSymbolFunc(symbol, ret_type, param_types)) return;
-    if (c.ast.getNode(symbol.decl_node).kind != .extern_func_decl) {
-        try c.emitError(
-            .{ .direct_msg = "Function was expected to be extern" },
-            c.ast.nodeSpan(symbol.decl_node),
-        );
-        return;
-    }
-
-    const func = try c.constants_arena.allocator().create(Vm.Value.Func);
-    func.* = .{ .extern_func = .{
-        .c_func = linkeeFunc,
-        .ctx = ctx orelse undefined,
-    } };
-
-    c.constants.items[symbol.symbol.value.constant] = func;
-}
-
-pub fn emitError(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
-    try c.diags.errors.append(c.gpa, .{ .data = data, .span = span });
-}
-
-pub fn emitWarning(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
-    try c.diags.warnings.append(c.gpa, .{ .data = data, .span = span });
-}
-
-pub fn typesEql(c: *Compile, a: Type.Ref, b: Type.Ref) bool {
-    if (a == .poison or b == .poison) return true;
-    if (a == b) return true;
-
-    if (a.isIdx() and b.isIdx()) {
-        const a_data = c.getType(a);
-        const b_data = c.getType(b);
-
-        if (@backingInt(a_data) != @backingInt(b_data)) return false;
-
-        switch (a_data) {
-            .func => |a_func| {
-                const b_func = b_data.func;
-                if (a_func.params.len() != b_func.params.len()) return false;
-                if (!c.typesEql(a_func.return_type, b_func.return_type)) return false;
-
-                for (
-                    c.extraDataSlice(a_func.params, Type.Ref),
-                    c.extraDataSlice(b_func.params, Type.Ref),
-                ) |a_param, b_param| {
-                    if (!c.typesEql(a_param, b_param)) return false;
-                }
-
-                return true;
-            },
-            else => {},
-        }
-    }
-
-    return false;
-}
-
-pub fn funcType(c: *Compile, ret_type: Type.Ref, params_slice: []const Type.Ref) Allocator.Error!Type.Ref {
-    const params_start, const params = try c.reserveExtra(@intCast(params_slice.len));
-
-    for (params_slice, 0..) |param_type, i| _ = c.setExtra(params_start + i, param_type);
-
-    return c.addType(.{ .func = .{
-        .return_type = ret_type,
-        .params = params,
-    } });
-}
-
 pub const UnresolvedSymbol = union(enum) {
     analysed: DeclSymbol,
     non_analysed: struct {
@@ -571,6 +322,255 @@ pub const Scope = struct {
         return null;
     }
 };
+
+pub fn init(
+    gpa: Allocator,
+    should_print_bytecode: bool,
+) Compile {
+    var result: Compile = undefined;
+    initInPlace(gpa, should_print_bytecode, &result);
+
+    return result;
+}
+
+pub fn initInPlace(
+    gpa: Allocator,
+    should_print_bytecode: bool,
+    out: *Compile,
+) void {
+    const scope_arena: Arena = .init(std.heap.page_allocator);
+    const constants_arena: Arena = .init(std.heap.page_allocator);
+
+    out.* = .{
+        .ast = .init,
+        .gpa = gpa,
+        .diags = .init(),
+        .scope_arena = scope_arena,
+        .constants_arena = constants_arena,
+        .stack_size = 0,
+        .allocated_regs = 0,
+        .bytecode = .empty,
+        .types = .empty,
+        .types_extra = .empty,
+        .namespaces = .empty,
+        .constants = .empty,
+        .queued_functions = .empty,
+        .should_print_bytecode = should_print_bytecode,
+    };
+}
+
+pub fn deinit(c: *Compile) void {
+    c.types.deinit(c.gpa);
+    c.bytecode.deinit(c.gpa);
+    c.constants.deinit(c.gpa);
+    c.types_extra.deinit(c.gpa);
+    c.diags.deinit(c.gpa);
+    c.queued_functions.deinit(c.gpa);
+
+    c.ast.deinit(c.gpa);
+
+    for (c.namespaces.items) |*namespace| {
+        namespace.decls.deinit(c.gpa);
+    }
+    c.namespaces.deinit(c.gpa);
+}
+
+pub fn parse(compile: *Compile, source: [:0]const u8) (Parser.Error || Error)!void {
+    compile.ast.source = source;
+    compile.ast = try .parse(compile.gpa, source, &compile.diags);
+    try compile.genBytecode();
+}
+
+/// Must be called after `parse`. It is recommended to call `deinit` right after
+/// this as `compile` is not used in `Vm`
+pub fn toBytecode(c: *Compile) error{ SemaError, OutOfMemory }!Vm {
+    // The queued functions could be appended to while we are iterating it, so we must
+    // check on every iteration instead of getting the amount to iterate at the start.
+    var i: u32 = 0;
+    while (true) : (i += 1) {
+        if (i >= c.queued_functions.len) break;
+
+        const decl_symbol = c.queued_functions.items(.symbol)[i];
+        const node = decl_symbol.decl_node;
+        const node_data = c.ast.getNode(node);
+
+        if (node_data.kind == .extern_func_decl) {
+            const constant = c.constants.items[decl_symbol.symbol.value.constant];
+            if (constant == null) {
+                try c.emitError(
+                    .{ .unlinked_extern_func = decl_symbol.decl_node },
+                    c.ast.nodeSpan(decl_symbol.decl_node),
+                );
+            }
+            continue;
+        }
+
+        assert(node_data.kind == .func_decl);
+        try c.genFuncBody(c.queued_functions.items(.scope)[i], decl_symbol.*);
+    }
+
+    // add an extra 8 padding bytes to ensure the `Vm.readBytes` function does not read out of bounds
+    _ = try c.bytecode.addManyAsSlice(c.gpa, 8);
+
+    const gpa = c.gpa;
+    if (c.diags.errors.len > 0) return error.SemaError;
+
+    const vm: Vm = .{
+        .arena = c.constants_arena,
+        .constants = @ptrCast(try c.constants.toOwnedSlice(gpa)),
+        .gpa = gpa,
+        .stack = .empty,
+        .instrs = try c.bytecode.toOwnedSlice(gpa),
+        .fp = 0,
+        .pc = 0,
+        .acc = undefined,
+    };
+
+    errdefer {
+        gpa.free(vm.constants);
+        gpa.free(vm.instrs);
+    }
+
+    return vm;
+}
+
+pub fn reportDiags(c: *Compile, writer: *std.Io.Writer) error{ WriteFailed, OutOfMemory }!void {
+    try c.diags.reportAll(c, writer);
+}
+
+pub fn expectSymbol(c: *Compile, ident: []const u8) Error!DeclSymbol {
+    return try c.getSymbol(ident) orelse {
+        try c.emitError(
+            .{ .direct_msg = try c.diags.arena.allocator().print("No '{s}' variable or declaration found", .{
+                ident,
+            }) },
+            .{ .start = 0, .end = 0 },
+        );
+        return .{
+            .symbol = .null_val,
+            .decl_node = undefined,
+        };
+    };
+}
+
+pub fn getSymbol(c: *Compile, ident: []const u8) Error!?DeclSymbol {
+    var root_scope: Scope.Root = .{};
+    var top_scope: Scope.Container = .{
+        .parent = &root_scope.base,
+        .namespace = .top,
+    };
+
+    const symbol, const maybe_decl_node = try top_scope.base.getSymbolAndDeclNode(c, ident) orelse return null;
+    if (maybe_decl_node.toOptional()) |decl_node| {
+        return .{ .symbol = symbol, .decl_node = decl_node };
+    }
+
+    return null;
+}
+
+pub fn expectSymbolType(c: *Compile, symbol: DeclSymbol, expect_type: Type.Ref) Error!bool {
+    if (!c.typesEql(symbol.symbol.type, expect_type)) {
+        try c.emitError(
+            .{ .expected_type = .{
+                .expected = expect_type,
+                .found = symbol.symbol.type,
+            } },
+            c.ast.nodeSpan(symbol.decl_node),
+        );
+        return false;
+    }
+    return true;
+}
+
+pub fn expectSymbolFunc(
+    c: *Compile,
+    symbol: DeclSymbol,
+    ret_type: Type.Ref,
+    param_types: []const Type.Ref,
+) Error!bool {
+    if (symbol.symbol.type == .poison) return true;
+    if (!try c.expectSymbolType(symbol, try c.funcType(ret_type, param_types))) return false;
+
+    return true;
+}
+
+pub fn linkFunc(
+    c: *Compile,
+    symbol: DeclSymbol,
+    linkeeFunc: *const fn (*Vm, *anyopaque) callconv(.c) void,
+    ctx: ?*anyopaque,
+    ret_type: Type.Ref,
+    param_types: []const Type.Ref,
+) Error!void {
+    if (symbol.symbol.type == .poison) return;
+    if (!try c.expectSymbolFunc(symbol, ret_type, param_types)) return;
+    if (c.ast.getNode(symbol.decl_node).kind != .extern_func_decl) {
+        try c.emitError(
+            .{ .direct_msg = "Function was expected to be extern" },
+            c.ast.nodeSpan(symbol.decl_node),
+        );
+        return;
+    }
+
+    const func = try c.constants_arena.allocator().create(Vm.Value.Func);
+    func.* = .{ .extern_func = .{
+        .c_func = linkeeFunc,
+        .ctx = ctx orelse undefined,
+    } };
+
+    c.constants.items[symbol.symbol.value.constant] = func;
+}
+
+pub fn emitError(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
+    try c.diags.errors.append(c.gpa, .{ .data = data, .span = span });
+}
+
+pub fn emitWarning(c: *Compile, data: Diagnostic.Data, span: Span) Error!void {
+    try c.diags.warnings.append(c.gpa, .{ .data = data, .span = span });
+}
+
+pub fn typesEql(c: *Compile, a: Type.Ref, b: Type.Ref) bool {
+    if (a == .poison or b == .poison) return true;
+    if (a == b) return true;
+
+    if (a.isIdx() and b.isIdx()) {
+        const a_data = c.getType(a);
+        const b_data = c.getType(b);
+
+        if (@backingInt(a_data) != @backingInt(b_data)) return false;
+
+        switch (a_data) {
+            .func => |a_func| {
+                const b_func = b_data.func;
+                if (a_func.params.len() != b_func.params.len()) return false;
+                if (!c.typesEql(a_func.return_type, b_func.return_type)) return false;
+
+                for (
+                    c.extraDataSlice(a_func.params, Type.Ref),
+                    c.extraDataSlice(b_func.params, Type.Ref),
+                ) |a_param, b_param| {
+                    if (!c.typesEql(a_param, b_param)) return false;
+                }
+
+                return true;
+            },
+            else => {},
+        }
+    }
+
+    return false;
+}
+
+pub fn funcType(c: *Compile, ret_type: Type.Ref, params_slice: []const Type.Ref) Allocator.Error!Type.Ref {
+    const params_start, const params = try c.reserveExtra(@intCast(params_slice.len));
+
+    for (params_slice, 0..) |param_type, i| _ = c.setExtra(params_start + i, param_type);
+
+    return c.addType(.{ .func = .{
+        .return_type = ret_type,
+        .params = params,
+    } });
+}
 
 fn addExtraStruct(c: *Compile, value: anytype) Allocator.Error!Type.ExtraIndex {
     const type_info = @typeInfo(@TypeOf(value)).@"struct";
@@ -1371,6 +1371,7 @@ fn genBinOp(
                 .r_arrow  => .{ .bool = lhs_val.int > rhs_val.int },
                 .l_arrow_equal => .{ .bool = lhs_val.int <= rhs_val.int },
                 .r_arrow_equal => .{ .bool = lhs_val.int >= rhs_val.int },
+                .equal_equal   => .{ .bool = lhs_val.int == rhs_val.int },
                 // zig fmt: on
                 else => std.debug.panic("Operation {s} not implemented yet", .{c.ast.tokenString(node.main_token)}),
             },
