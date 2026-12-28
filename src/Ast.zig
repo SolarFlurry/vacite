@@ -8,7 +8,6 @@ const Span = Lexer.Span;
 const Parser = @import("Parser.zig");
 const print = @import("pretty_print.zig").print;
 const Vm = @import("Vm.zig");
-const BytecodeArray = Vm.BytecodeArray;
 
 const Ast = @This();
 

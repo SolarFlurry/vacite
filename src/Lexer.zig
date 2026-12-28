@@ -138,6 +138,7 @@ const State = enum {
     invalid,
     comment,
     identifier,
+    raw_identifier,
     integer,
     float,
     string,
@@ -182,6 +183,11 @@ pub fn next(self: *Self) Token {
                 continue :state .start;
             },
             '#' => continue :state .comment,
+            '`' => {
+                result.tag = .identifier;
+                self.index += 1;
+                continue :state .raw_identifier;
+            },
             'a'...'z', 'A'...'Z', '_' => {
                 result.tag = .identifier;
                 continue :state .identifier;
@@ -279,6 +285,13 @@ pub fn next(self: *Self) Token {
                 },
             }
         },
+        .raw_identifier => switch (self.source[self.index]) {
+            '`' => self.index += 1,
+            else => {
+                self.index += 1;
+                continue :state .raw_identifier;
+            },
+        },
         .integer => {
             self.index += 1;
             switch (self.source[self.index]) {
@@ -297,16 +310,12 @@ pub fn next(self: *Self) Token {
                 else => {},
             }
         },
-        .string => {
-            switch (self.source[self.index]) {
-                '"' => {
-                    self.index += 1;
-                },
-                else => {
-                    self.index += 1;
-                    continue :state .string;
-                },
-            }
+        .string => switch (self.source[self.index]) {
+            '"' => self.index += 1,
+            else => {
+                self.index += 1;
+                continue :state .string;
+            },
         },
         .equal => {
             self.index += 1;

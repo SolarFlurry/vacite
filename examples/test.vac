@@ -1,8 +1,9 @@
 let one = 1;
+let `π` = 3;
 
 func run() int {
     var foo = 1 + 1;
-    if true: foo = one + 2 * 3;
+    if true: foo = one + 2 * `π`;
     return foo - 4 / 5 + 6;
 }
 

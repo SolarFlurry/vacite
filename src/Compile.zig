@@ -829,8 +829,8 @@ pub fn genContainerDecls(c: *Compile, scope: *Scope, decls: Ast.ExtraRange) Erro
         assert(decl.kind == .var_decl or decl.kind == .func_decl or decl.kind == .extern_func_decl);
 
         const ident = switch (decl.kind) {
-            .var_decl, .func_decl => c.ast.tokenString(decl.main_token + 1),
-            .extern_func_decl => c.ast.tokenString(decl.main_token + 2),
+            .var_decl, .func_decl => c.variableName(decl.main_token + 1),
+            .extern_func_decl => c.variableName(decl.main_token + 2),
             else => unreachable,
         };
         const slot = decls_map.getOrPutAssumeCapacity(ident);
@@ -873,7 +873,7 @@ fn genFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!DeclSymbol {
     const container = scope.cast(Scope.Container);
     const slot = c.getNamespace(container.namespace)
         .decls
-        .getOrPutAssumeCapacity(c.ast.tokenString(proto.main_token + 1));
+        .getOrPutAssumeCapacity(c.variableName(proto.main_token + 1));
 
     const return_type = try c.genTypeExpr(scope, proto.data.node_and_extra.node);
 
@@ -910,28 +910,6 @@ fn genFuncDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!DeclSymbol {
     return decl_symbol;
 }
 
-fn genExternFuncDecl(c: *Compile, scope: *Scope, symbol: DeclSymbol) Error!void {
-    assert(scope.kind == .container);
-    const decl = c.ast.getNode(symbol.decl_node);
-    assert(decl.kind == .extern_func_decl);
-
-    const container = scope.cast(Scope.Container);
-
-    const slot = c.getNamespace(container.namespace)
-        .decls
-        .getOrPutAssumeCapacity(c.ast.tokenString(decl.main_token + 2));
-
-    if (slot.value_ptr.* != .analysed) _ = try c.genFuncProto(scope, decl.data.node);
-    assert(slot.value_ptr.* == .analysed);
-
-    slot.value_ptr.analysed.decl_node = symbol.decl_node;
-
-    const func = try c.constants_arena.allocator().create(Vm.Value.Func);
-    func.* = .{ .extern_func = undefined };
-    c.constants.items[slot.value_ptr.analysed.symbol.value.constant] = @ptrCast(func);
-    return;
-}
-
 fn genFuncBody(c: *Compile, scope: *Scope, symbol: DeclSymbol) Error!void {
     // TODO: lazy function bytecode generation and analysis. its causing namespace bugs.
     assert(scope.kind == .container);
@@ -942,7 +920,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, symbol: DeclSymbol) Error!void {
     const decl = c.ast.getNode(symbol.decl_node);
     assert(decl.kind == .func_decl);
 
-    const ident = c.ast.tokenString(decl.main_token + 1);
+    const ident = c.variableName(decl.main_token + 1);
     const func_proto = c.ast.getNode(decl.data.node_and_node.@"0");
 
     const func_type = c.getType(symbol.symbol.type);
@@ -959,7 +937,7 @@ fn genFuncBody(c: *Compile, scope: *Scope, symbol: DeclSymbol) Error!void {
 
         local_scope.* = .{
             .decl_node = symbol.decl_node.toOptional(),
-            .ident = c.ast.tokenString(tok_i),
+            .ident = c.variableName(tok_i),
             .parent = new_scope,
             .symbol = .{
                 .is_mutable = false,
@@ -1034,7 +1012,7 @@ fn genContainerVarDecl(c: *Compile, scope: *Scope, node: Node.Index) Error!DeclS
     const container = scope.cast(Scope.Container);
     const slot = c.getNamespace(container.namespace)
         .decls
-        .getOrPutAssumeCapacity(c.ast.tokenString(decl.main_token + 1));
+        .getOrPutAssumeCapacity(c.variableName(decl.main_token + 1));
 
     if (slot.value_ptr.* == .analysed) return slot.value_ptr.analysed;
 
@@ -1104,7 +1082,7 @@ fn genLocalVarDecl(c: *Compile, scope: *Scope, decl: Node.Index, return_info: *c
     return c.addScope(Scope.LocalVar, .{
         .parent = scope,
         .decl_node = decl.toOptional(),
-        .ident = c.ast.tokenString(node.main_token + 1),
+        .ident = c.variableName(node.main_token + 1),
         .symbol = .{
             .is_mutable = c.ast.tokenTag(node.main_token) == .keyword_var,
             .type = var_type,
@@ -1462,7 +1440,7 @@ fn genMemberAccess(
     }
 
     const namespace = c.getNamespace(type_data.@"struct".namespace);
-    const member = namespace.decls.get(c.ast.tokenString(member_access.main_token + 1)) orelse {
+    const member = namespace.decls.get(c.variableName(member_access.main_token + 1)) orelse {
         // TODO: use an actual diagnostic variant
         try c.emitError(.{ .direct_msg = "Type <placeholder> has no member named <member name>" }, c.ast.nodeSpan(node));
         return .{ .poison, null };
@@ -1473,11 +1451,19 @@ fn genMemberAccess(
     return .{ member_symbol.symbol.type, member_symbol.symbol.value };
 }
 
+fn variableName(c: *Compile, token: TokenIndex) []const u8 {
+    const tok_string = c.ast.tokenString(token);
+    const name = if (tok_string[0] == '`')
+        tok_string[1 .. tok_string.len - 1]
+    else
+        tok_string;
+
+    return name;
+}
+
 fn genVariable(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type.Ref, ?Symbol.Value } {
     const variable = c.ast.getNode(node);
-
-    const token = c.ast.tokens.get(variable.main_token);
-    const name = c.ast.source[token.loc.start..token.loc.end];
+    const name = c.variableName(variable.main_token);
 
     const symbol = try scope.getSymbol(c, name) orelse {
         try c.emitError(
@@ -1572,7 +1558,7 @@ fn genLvalExpr(c: *Compile, scope: *Scope, node: Node.Index) Error!struct { Type
         },
 
         .identifier => {
-            const ident = c.ast.tokenString(lvalue.main_token);
+            const ident = c.variableName(lvalue.main_token);
             const symbol, const decl_node = try scope.getSymbolAndDeclNode(c, ident) orelse {
                 try c.emitError(
                     .{ .direct_msg = "Use of undeclared identifier" },
