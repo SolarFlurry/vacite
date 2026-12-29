@@ -3,11 +3,12 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 
 const Compile = @import("Compile.zig");
+const Stack = @import("Vm/Stack.zig");
 
 const Vm = @This();
-stack: std.ArrayList(usize),
+stack: Stack,
+// stack: std.ArrayList(usize),
 constants: []const *const anyopaque,
-acc: Value,
 arena: std.heap.ArenaAllocator,
 gpa: Allocator,
 /// instructions
@@ -131,8 +132,25 @@ pub const Opcode = enum(u8) {
     };
 };
 
+pub fn init(
+    arena: std.heap.ArenaAllocator,
+    gpa: Allocator,
+    instrs: []const u8,
+    constants: []const *const anyopaque,
+) error{OutOfMemory}!Vm {
+    return .{
+        .pc = 0,
+        .stack = try .init(),
+        .arena = arena,
+        .gpa = gpa,
+        .instrs = instrs,
+        .constants = constants,
+        .fp = 0,
+    };
+}
+
 pub fn deinit(s: *Vm) void {
-    s.stack.deinit(s.gpa);
+    s.stack.deinit();
     s.arena.deinit();
     s.gpa.free(s.instrs);
     s.gpa.free(s.constants);
@@ -152,9 +170,8 @@ pub fn pushStackFrame(s: *Vm, func_data: Value.Func, fp_offset: usize) std.mem.A
         .fp_offset = fp_offset,
     };
 
-    const new_fp = s.fp + fp_offset;
-    try s.stack.ensureTotalCapacity(s.gpa, new_fp + 2 + func_data.bytecode.reg_file_size);
-    s.stack.items.len = new_fp + 2 + func_data.bytecode.reg_file_size;
+    const new_fp: u32 = @intCast(s.fp + fp_offset);
+    s.stack.ensureLen(new_fp + 2 + func_data.bytecode.reg_file_size) catch return error.OutOfMemory;
 
     s.fp = new_fp;
 
@@ -222,6 +239,8 @@ pub fn run(s: *Vm, start_func: Compile.Symbol) std.mem.Allocator.Error!void {
     defer std.debug.unlockStderr();
     const writer = &stderr.file_writer.interface;
 
+    var acc: Value = undefined;
+
     const start_func_ptr: *const Value.Func = @ptrCast(@alignCast(s.constants[start_func.value.constant]));
     try s.pushStackFrame(start_func_ptr.*, 0);
 
@@ -242,74 +261,74 @@ pub fn run(s: *Vm, start_func: Compile.Symbol) std.mem.Allocator.Error!void {
             opcode.asInstr();
 
         switch (instr) {
-            .load_int_imm => s.acc = .{ .int = s.readBytes(i64, width) },
-            .load_constant => s.acc = .{ .heap_obj = @constCast(s.constants[s.readBytes(usize, width)]) },
-            .load_true => s.acc = .{ .bool = true },
-            .load_false => s.acc = .{ .bool = false },
+            .load_int_imm => acc = .{ .int = s.readBytes(i64, width) },
+            .load_constant => acc = .{ .heap_obj = @constCast(s.constants[s.readBytes(usize, width)]) },
+            .load_true => acc = .{ .bool = true },
+            .load_false => acc = .{ .bool = false },
 
             .store_to_reg => {
                 const reg = s.readBytes(isize, width);
-                s.setReg(reg, s.acc);
+                s.setReg(reg, acc);
             },
             .load_from_reg => {
                 const reg = s.readBytes(isize, width);
-                s.acc = s.getReg(reg);
+                acc = s.getReg(reg);
             },
-            .int_add_imm => s.acc.int = s.acc.int + s.readBytes(i64, width),
-            .int_sub_imm => s.acc.int = s.acc.int - s.readBytes(i64, width),
-            .int_mul_imm => s.acc.int = s.acc.int * s.readBytes(i64, width),
-            .int_div_imm => s.acc.int = @divTrunc(s.acc.int, s.readBytes(i64, width)),
+            .int_add_imm => acc.int = acc.int + s.readBytes(i64, width),
+            .int_sub_imm => acc.int = acc.int - s.readBytes(i64, width),
+            .int_mul_imm => acc.int = acc.int * s.readBytes(i64, width),
+            .int_div_imm => acc.int = @divTrunc(acc.int, s.readBytes(i64, width)),
             .int_add => {
                 const reg = s.readBytes(isize, width);
-                s.acc.int = s.acc.int + s.getReg(reg).int;
+                acc.int = acc.int + s.getReg(reg).int;
             },
             .int_sub => {
                 const reg = s.readBytes(isize, width);
-                s.acc.int = s.acc.int - s.getReg(reg).int;
+                acc.int = acc.int - s.getReg(reg).int;
             },
             .int_mul => {
                 const reg = s.readBytes(isize, width);
-                s.acc.int = s.acc.int * s.getReg(reg).int;
+                acc.int = acc.int * s.getReg(reg).int;
             },
             .int_div => {
                 const reg = s.readBytes(isize, width);
-                s.acc.int = @divTrunc(s.acc.int, s.getReg(reg).int);
+                acc.int = @divTrunc(acc.int, s.getReg(reg).int);
             },
 
-            .int_negate => s.acc.int = -s.acc.int,
+            .int_negate => acc.int = -acc.int,
 
             .int_equal => {
                 const reg = s.readBytes(isize, width);
-                const result = s.acc.int == s.getReg(reg).int;
-                s.acc = .{ .bool = result };
+                const result = acc.int == s.getReg(reg).int;
+                acc = .{ .bool = result };
             },
             .int_greater => {
                 const reg = s.readBytes(isize, width);
-                const result = s.acc.int > s.getReg(reg).int;
-                s.acc = .{ .bool = result };
+                const result = acc.int > s.getReg(reg).int;
+                acc = .{ .bool = result };
             },
             .int_greater_or_equal => {
                 const reg = s.readBytes(isize, width);
-                const result = s.acc.int >= s.getReg(reg).int;
-                s.acc = .{ .bool = result };
+                const result = acc.int >= s.getReg(reg).int;
+                acc = .{ .bool = result };
             },
             .int_less => {
                 const reg = s.readBytes(isize, width);
-                const result = s.acc.int < s.getReg(reg).int;
-                s.acc = .{ .bool = result };
+                const result = acc.int < s.getReg(reg).int;
+                acc = .{ .bool = result };
             },
             .int_less_or_equal => {
                 const reg = s.readBytes(isize, width);
-                const result = s.acc.int <= s.getReg(reg).int;
-                s.acc = .{ .bool = result };
+                const result = acc.int <= s.getReg(reg).int;
+                acc = .{ .bool = result };
             },
 
-            .bool_not => s.acc.bool = !s.acc.bool,
+            .bool_not => acc.bool = !acc.bool,
 
             .func_return => {
                 writer.writeAll("returned: ") catch {};
 
-                const bytes = std.mem.asBytes(&s.acc);
+                const bytes = std.mem.asBytes(&acc);
 
                 for (bytes) |byte| writer.print("{x:0>2} ", .{byte}) catch {};
                 writer.writeAll("  ") catch {};
@@ -326,7 +345,7 @@ pub fn run(s: *Vm, start_func: Compile.Symbol) std.mem.Allocator.Error!void {
 
             .jump_if_false => {
                 const offset = s.readBytes(isize, width);
-                if (!s.acc.bool) {
+                if (!acc.bool) {
                     // a zig trick to add an isize to a usize because of the
                     // annoying integer rules of zig
                     s.pc = start_pc;
@@ -341,7 +360,7 @@ pub fn run(s: *Vm, start_func: Compile.Symbol) std.mem.Allocator.Error!void {
             },
             .call => {
                 const fp_offset = s.readBytes(u64, width);
-                const func_ptr: [*]const u8 = @ptrCast(s.acc.heap_obj);
+                const func_ptr: [*]const u8 = @ptrCast(acc.heap_obj);
                 const func = std.mem.bytesAsValue(Value.Func, func_ptr);
 
                 if (func.* == .extern_func) {

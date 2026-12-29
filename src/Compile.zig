@@ -415,16 +415,12 @@ pub fn toBytecode(c: *Compile) error{ SemaError, OutOfMemory }!Vm {
     const gpa = c.gpa;
     if (c.diags.errors.len > 0) return error.SemaError;
 
-    const vm: Vm = .{
-        .arena = c.constants_arena,
-        .constants = @ptrCast(try c.constants.toOwnedSlice(gpa)),
-        .gpa = gpa,
-        .stack = .empty,
-        .instrs = try c.bytecode.toOwnedSlice(gpa),
-        .fp = 0,
-        .pc = 0,
-        .acc = undefined,
-    };
+    const vm: Vm = try .init(
+        c.constants_arena,
+        gpa,
+        try c.bytecode.toOwnedSlice(gpa),
+        @ptrCast(try c.constants.toOwnedSlice(gpa)),
+    );
 
     errdefer {
         gpa.free(vm.constants);

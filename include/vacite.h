@@ -21,7 +21,7 @@ typedef struct vac_Symbol {
 
 // The bytecode virtual machine.
 typedef struct vac_Vm {
-    alignas(8) uint8_t raw[136];
+    alignas(8) uint8_t raw[128];
 } vac_Vm;
 
 // A runtime value in a `vac_Vm`.
